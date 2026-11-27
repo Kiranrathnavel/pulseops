@@ -126,23 +126,97 @@ services:
       retries: 18
       start_period: 30s
 
-  incident-core:
+  eureka-server:
     profiles: ["app"]
     build:
       context: .
-      dockerfile: services/incident-core/Dockerfile
-    container_name: pulseops-incident-core
+      dockerfile: services/eureka-server/Dockerfile
+    container_name: pulseops-eureka
+    environment:
+      SERVER_PORT: 8761
+      EUREKA_HOSTNAME: eureka-server
+    ports:
+      - "8761:8761"
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8761/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  alert-ingestion-service:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: services/alert-ingestion-service/Dockerfile
+    container_name: pulseops-alert-ingestion
     depends_on:
       postgres:
         condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8081
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/alert_db
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
+      EUREKA_URI: http://eureka-server:8761/eureka/
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+
+  incident-lifecycle-service:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: services/incident-lifecycle-service/Dockerfile
+    container_name: pulseops-incident-lifecycle
+    depends_on:
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8083
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/incident_db
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
+      EUREKA_URI: http://eureka-server:8761/eureka/
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8083/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+
+  api-gateway:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: services/api-gateway/Dockerfile
+    container_name: pulseops-api-gateway
+    depends_on:
       keycloak:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      alert-ingestion-service:
+        condition: service_healthy
+      incident-lifecycle-service:
         condition: service_healthy
     environment:
       SERVER_PORT: 8080
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/incident_core_db
-      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
       KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/pulseops/protocol/openid-connect/certs
+      EUREKA_URI: http://eureka-server:8761/eureka/
     ports:
       - "${APP_PORT:-8080}:8080"
     networks:
@@ -152,4 +226,4 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 20s
+      start_period: 25s

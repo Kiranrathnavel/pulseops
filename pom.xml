@@ -19,7 +19,11 @@
     <description>Distributed, event-driven incident management and alerting platform</description>
 
     <modules>
-        <module>services/incident-core</module>
+        <module>libs/pulseops-common</module>
+        <module>services/eureka-server</module>
+        <module>services/api-gateway</module>
+        <module>services/alert-ingestion-service</module>
+        <module>services/incident-lifecycle-service</module>
     </modules>
 
     <properties>
@@ -39,6 +43,11 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <dependency>
+                <groupId>io.pulseops</groupId>
+                <artifactId>pulseops-common</artifactId>
+                <version>${project.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -57,6 +66,18 @@
                                 <version>${lombok.version}</version>
                             </path>
                         </annotationProcessorPaths>
+                    </configuration>
+                </plugin>
+                <plugin>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-maven-plugin</artifactId>
+                    <configuration>
+                        <excludes>
+                            <exclude>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok</artifactId>
+                            </exclude>
+                        </excludes>
                     </configuration>
                 </plugin>
             </plugins>
