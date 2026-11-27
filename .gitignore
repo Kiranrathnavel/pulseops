@@ -1,0 +1,26 @@
+# Compiled Java / Maven
+target/
+*.class
+*.jar
+*.war
+*.ear
+*.log
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Environment / Secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Node / Frontend
+node_modules/
+.next/
+out/
+dist/
