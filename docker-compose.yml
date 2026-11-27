@@ -155,6 +155,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       eureka-server:
         condition: service_healthy
     environment:
@@ -162,6 +166,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/alert_db
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       EUREKA_URI: http://eureka-server:8761/eureka/
     networks:
       - pulseops-net
@@ -181,6 +186,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       eureka-server:
         condition: service_healthy
     environment:
@@ -188,6 +197,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/incident_db
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       EUREKA_URI: http://eureka-server:8761/eureka/
     networks:
       - pulseops-net

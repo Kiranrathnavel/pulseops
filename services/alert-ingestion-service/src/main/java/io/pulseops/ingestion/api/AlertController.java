@@ -28,7 +28,7 @@ public class AlertController {
     @PostMapping
     @PreAuthorize("hasAnyRole('ADMIN', 'SERVICE_ACCOUNT')")
     public ResponseEntity<AlertIngestResponse> ingestAlert(@Valid @RequestBody AlertIngestRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(alertIngestionService.ingest(request));
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(alertIngestionService.ingest(request));
     }
 
     @GetMapping("/{id}")

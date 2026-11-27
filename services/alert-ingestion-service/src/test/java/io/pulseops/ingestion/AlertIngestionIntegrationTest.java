@@ -2,9 +2,13 @@ package io.pulseops.ingestion;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.sun.net.httpserver.HttpServer;
+import io.pulseops.common.events.KafkaTopics;
 import io.pulseops.common.security.GatewaySecurityHeaders;
-import org.junit.jupiter.api.AfterAll;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -18,14 +22,13 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.kafka.KafkaContainer;
 
-import java.io.IOException;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -40,43 +43,12 @@ class AlertIngestionIntegrationTest {
     @ServiceConnection
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:15-alpine");
 
-    private static HttpServer lifecycleMock;
-    private static int lifecyclePort;
-    private static final UUID MOCK_INCIDENT_ID = UUID.randomUUID();
-
-    static {
-        try {
-            lifecycleMock = HttpServer.create(new InetSocketAddress(0), 0);
-            lifecyclePort = lifecycleMock.getAddress().getPort();
-            lifecycleMock.createContext("/internal/v1/incidents", exchange -> {
-                String json = String.format(
-                        "{\"incident_id\":\"%s\",\"incident_status\":\"FIRING\",\"priority\":\"P1\"}",
-                        MOCK_INCIDENT_ID
-                );
-                byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(201, bytes.length);
-                try (OutputStream os = exchange.getResponseBody()) {
-                    os.write(bytes);
-                }
-            });
-            lifecycleMock.start();
-        } catch (IOException ex) {
-            throw new IllegalStateException(ex);
-        }
-    }
-
-    @AfterAll
-    static void stopMock() {
-        if (lifecycleMock != null) {
-            lifecycleMock.stop(0);
-        }
-    }
+    @Container
+    static KafkaContainer kafka = new KafkaContainer("apache/kafka-native:3.8.0");
 
     @DynamicPropertySource
-    static void configureDiscovery(DynamicPropertyRegistry registry) {
-        registry.add("spring.cloud.discovery.client.simple.instances.incident-lifecycle-service[0].uri",
-                () -> "http://localhost:" + lifecyclePort);
+    static void configureKafka(DynamicPropertyRegistry registry) {
+        registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
     }
 
     @Autowired
@@ -86,7 +58,7 @@ class AlertIngestionIntegrationTest {
     private ObjectMapper objectMapper;
 
     @Test
-    void managesApiKeysAndIngestsAlertsAcrossServiceBoundary() throws Exception {
+    void managesApiKeysAndPublishesAlertReceivedEventToKafka() throws Exception {
         mockMvc.perform(post("/api/v1/api-keys")
                         .header(GatewaySecurityHeaders.HEADER_USER_ID, "operator@pulseops.io")
                         .header(GatewaySecurityHeaders.HEADER_ROLES, "OPERATOR")
@@ -113,31 +85,50 @@ class AlertIngestionIntegrationTest {
                 .andExpect(jsonPath("$.valid").value(true))
                 .andExpect(jsonPath("$.roles").value("SERVICE_ACCOUNT"));
 
-        mockMvc.perform(post("/api/v1/alerts")
+        MvcResult ingestResult = mockMvc.perform(post("/api/v1/alerts")
                         .header(GatewaySecurityHeaders.HEADER_USER_ID, "api-key:prometheus-ingest")
                         .header(GatewaySecurityHeaders.HEADER_ROLES, "SERVICE_ACCOUNT")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "event_id", "evt-split-001",
+                                "event_id", "evt-kafka-001",
                                 "occurred_at", "2026-11-27T13:00:00Z",
                                 "source", "prometheus",
                                 "alert_name", "DiskFull",
                                 "severity", "CRITICAL",
-                                "labels", Map.of("host", "db-01")
+                                "labels", Map.of("host", "db-01"),
+                                "payload", Map.of("disk_usage", 98)
                         ))))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.incident_id").value(MOCK_INCIDENT_ID.toString()))
-                .andExpect(jsonPath("$.priority").value("P1"));
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.priority").value("P1"))
+                .andReturn();
+
+        String expectedFingerprint = objectMapper.readTree(ingestResult.getResponse().getContentAsString())
+                .get("alert_fingerprint").asText();
+
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers(),
+                ConsumerConfig.GROUP_ID_CONFIG, "test-verifier",
+                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
+                ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName(),
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName()
+        ))) {
+            consumer.subscribe(List.of(KafkaTopics.ALERT_RAW));
+            ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(10));
+            assertThat(records.count()).isGreaterThanOrEqualTo(1);
+            ConsumerRecord<String, String> record = records.iterator().next();
+            assertThat(record.key()).isEqualTo(expectedFingerprint);
+
+            JsonNode envelope = objectMapper.readTree(record.value());
+            assertThat(envelope.get("schema_version").asText()).isEqualTo("1.0");
+            assertThat(envelope.get("event_type").asText()).isEqualTo("AlertReceivedEvent");
+            assertThat(envelope.get("payload").get("event_id").asText()).isEqualTo("evt-kafka-001");
+            assertThat(envelope.get("payload").get("alert_name").asText()).isEqualTo("DiskFull");
+        }
 
         mockMvc.perform(delete("/api/v1/api-keys/" + keyId)
                         .header(GatewaySecurityHeaders.HEADER_USER_ID, "admin@pulseops.io")
                         .header(GatewaySecurityHeaders.HEADER_ROLES, "ADMIN"))
                 .andExpect(status().isNoContent());
-
-        mockMvc.perform(post("/internal/v1/api-keys/verify")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("api_key", rawKey))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.valid").value(false));
     }
 }

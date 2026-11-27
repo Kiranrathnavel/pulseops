@@ -20,6 +20,8 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
   jackson:
     property-naming-strategy: SNAKE_CASE
     serialization:
@@ -27,14 +29,12 @@ spring:
 
 eureka:
   client:
+    registry-fetch-interval-seconds: 5
     service-url:
       defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
   instance:
     prefer-ip-address: true
-
-pulseops:
-  services:
-    incident-lifecycle-url: ${INCIDENT_LIFECYCLE_URL:http://incident-lifecycle-service}
+    lease-renewal-interval-in-seconds: 10
 
 management:
   endpoints:

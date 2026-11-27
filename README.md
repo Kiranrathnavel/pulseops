@@ -63,43 +63,35 @@ docker exec pulseops-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-
 | `operator@pulseops.io` | `operator123` | `OPERATOR` |
 | `viewer@pulseops.io` | `viewer123` | `VIEWER` |
 
-## Phase 1.1 — Core Application (`incident-core`)
+## Phase 1.3 & 1.4 — Event-Driven Microservices Stack
 
-Run unit and Testcontainers integration tests:
+Run all unit and Testcontainers integration tests across every module (`pulseops-common`, `eureka-server`, `api-gateway`, `alert-ingestion-service`, `incident-lifecycle-service`):
 
 ```bash
 ./mvnw test
 ```
 
-Run `incident-core` alongside PostgreSQL in Docker Compose:
+Start the full distributed stack (`Postgres`, `Redis`, `Kafka KRaft`, `Keycloak`, `Eureka`, `API Gateway`, `Alert Ingestion`, `Incident Lifecycle`):
 
 ```bash
 docker compose --profile app up -d --build
 ```
 
-Smoke-test the REST API:
+### Application Endpoints
 
-```bash
-curl -s -X POST http://localhost:8080/api/v1/alerts \
-  -H "Content-Type: application/json" \
-  -d '{
-    "event_id": "evt-demo-001",
-    "occurred_at": "2026-11-27T12:00:00Z",
-    "source": "prometheus",
-    "alert_name": "HighErrorRate",
-    "severity": "CRITICAL",
-    "labels": {"service": "payments-api", "env": "prod"},
-    "payload": {"error_rate": 0.99}
-  }'
-```
+| Service | Host Port | Purpose |
+|---|---|---|
+| API Gateway | `http://localhost:8080` | Public entry point (`/api/v1/alerts`, `/api/v1/api-keys`, `/api/v1/incidents`), JWT & API-key auth |
+| Eureka Server | `http://localhost:8761` | Local service registry dashboard |
+| Keycloak 24 | `http://localhost:9090` | OAuth2 / OIDC provider (`pulseops` realm) |
 
 ## Phase Delivery Status
 
 - [x] **Phase 1.0:** Docker Compose infrastructure (PostgreSQL 15, Redis 7, Kafka KRaft, Keycloak 24 + `pulseops` realm)
-- [x] **Phase 1.1:** Core monolith (`incident-core`) — Alert ingestion, incident CRUD, Flyway, Testcontainers, Docker Compose app profile
-- [ ] **Phase 1.2:** Spring Security OAuth2 Resource Server + RBAC
-- [ ] **Phase 1.3:** Microservice split + Eureka + Spring Cloud Gateway
-- [ ] **Phase 1.4:** Event-driven ingestion via Kafka
+- [x] **Phase 1.1:** Core monolith (`incident-core`) — Alert ingestion, incident CRUD, Flyway, Testcontainers
+- [x] **Phase 1.2:** Keycloak OAuth2 Resource Server + RBAC (`ADMIN`, `OPERATOR`, `VIEWER`, `SERVICE_ACCOUNT` API keys)
+- [x] **Phase 1.3:** Microservice split (`eureka-server`, `api-gateway`, `alert-ingestion-service`, `incident-lifecycle-service`)
+- [x] **Phase 1.4:** Event-driven ingestion via Apache Kafka (`alert.raw`, versioned `EventEnvelope`, `202 Accepted`, consumer idempotency)
 - [ ] **Phase 1.5:** Rule Engine service
 - [ ] **Phase 1.6:** Notification Dispatch service + MailHog
 - [ ] **Phase 1.7:** Redis deduplication & caching

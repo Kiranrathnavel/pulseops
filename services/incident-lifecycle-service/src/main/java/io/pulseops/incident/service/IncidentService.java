@@ -1,22 +1,24 @@
 package io.pulseops.incident.service;
 
-import io.pulseops.common.domain.AlertSeverity;
 import io.pulseops.common.domain.IncidentPriority;
 import io.pulseops.common.domain.IncidentStatus;
+import io.pulseops.common.events.AlertReceivedEvent;
+import io.pulseops.common.events.KafkaTopics;
 import io.pulseops.common.exception.ResourceNotFoundException;
 import io.pulseops.incident.api.dto.AddAnnotationRequest;
 import io.pulseops.incident.api.dto.AnnotationResponse;
-import io.pulseops.incident.api.dto.CreateIncidentFromAlertRequest;
-import io.pulseops.incident.api.dto.CreateIncidentFromAlertResponse;
 import io.pulseops.incident.api.dto.IncidentResponse;
 import io.pulseops.incident.api.dto.IncidentSummaryResponse;
 import io.pulseops.incident.api.dto.UpdateIncidentRequest;
 import io.pulseops.incident.domain.IncidentAnnotationEntity;
 import io.pulseops.incident.domain.IncidentEntity;
+import io.pulseops.incident.domain.ProcessedEventEntity;
 import io.pulseops.incident.repository.IncidentAnnotationRepository;
 import io.pulseops.incident.repository.IncidentRepository;
+import io.pulseops.incident.repository.ProcessedEventRepository;
 import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -31,37 +33,31 @@ import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class IncidentService {
 
     private final IncidentRepository incidentRepository;
     private final IncidentAnnotationRepository annotationRepository;
+    private final ProcessedEventRepository processedEventRepository;
     private final Clock clock = Clock.systemUTC();
 
     @Transactional
-    public CreateIncidentFromAlertResponse createFromAlert(CreateIncidentFromAlertRequest request) {
-        return createIncident(
-                request.alertFingerprint(),
-                request.source(),
-                request.alertName(),
-                request.severity()
-        );
-    }
+    public void createIncidentFromAlertEvent(String envelopeEventId, AlertReceivedEvent event) {
+        if (processedEventRepository.existsById(envelopeEventId)) {
+            log.info("Skipping already processed {} event_id={}", KafkaTopics.ALERT_RAW, envelopeEventId);
+            return;
+        }
 
-    @Transactional
-    public CreateIncidentFromAlertResponse createIncident(
-            String fingerprint,
-            String source,
-            String alertName,
-            AlertSeverity severity) {
+        Instant now = Instant.now(clock);
         IncidentEntity incident = IncidentEntity.openFromAlert(
-                fingerprint,
-                source,
-                alertName,
-                severity.toDefaultPriority(),
-                Instant.now(clock)
+                event.alertFingerprint(),
+                event.source(),
+                event.alertName(),
+                event.severity().toDefaultPriority(),
+                now
         );
         incidentRepository.save(incident);
-        return new CreateIncidentFromAlertResponse(incident.getId(), incident.getStatus(), incident.getPriority());
+        processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ALERT_RAW, now));
     }
 
     @Transactional(readOnly = true)
