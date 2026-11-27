@@ -2,6 +2,7 @@ package io.pulseops.core.api;
 
 import io.pulseops.core.api.dto.ApiErrorResponse;
 import io.pulseops.core.exception.DuplicateEventException;
+import io.pulseops.core.exception.DuplicateResourceException;
 import io.pulseops.core.exception.InvalidStateTransitionException;
 import io.pulseops.core.exception.ResourceNotFoundException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -10,6 +11,8 @@ import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -45,12 +48,33 @@ public class GlobalExceptionHandler {
         return buildError(HttpStatus.CONFLICT, "DUPLICATE_EVENT_ID", ex.getMessage(), request, Map.of());
     }
 
+    @ExceptionHandler(DuplicateResourceException.class)
+    public ResponseEntity<ApiErrorResponse> handleDuplicateResource(
+            DuplicateResourceException ex,
+            HttpServletRequest request) {
+        return buildError(HttpStatus.CONFLICT, "DUPLICATE_RESOURCE", ex.getMessage(), request, Map.of());
+    }
+
     @ExceptionHandler(OptimisticLockingFailureException.class)
     public ResponseEntity<ApiErrorResponse> handleOptimisticLock(
             OptimisticLockingFailureException ex,
             HttpServletRequest request) {
         return buildError(HttpStatus.CONFLICT, "CONCURRENT_MODIFICATION",
-                "Incident was modified concurrently; please retry", request, Map.of());
+                "Resource was modified concurrently; please retry", request, Map.of());
+    }
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ApiErrorResponse> handleAccessDenied(
+            AccessDeniedException ex,
+            HttpServletRequest request) {
+        return buildError(HttpStatus.FORBIDDEN, "FORBIDDEN", "Insufficient permissions", request, Map.of());
+    }
+
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<ApiErrorResponse> handleAuthentication(
+            AuthenticationException ex,
+            HttpServletRequest request) {
+        return buildError(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication required", request, Map.of());
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

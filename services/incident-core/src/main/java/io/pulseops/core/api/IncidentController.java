@@ -16,6 +16,8 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,6 +37,7 @@ public class IncidentController {
     private final IncidentService incidentService;
 
     @GetMapping
+    @PreAuthorize("hasAnyRole('ADMIN', 'OPERATOR', 'VIEWER')")
     public Page<IncidentSummaryResponse> listIncidents(
             @RequestParam(required = false) IncidentStatus status,
             @RequestParam(required = false) IncidentPriority priority,
@@ -43,22 +46,39 @@ public class IncidentController {
     }
 
     @GetMapping("/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'OPERATOR', 'VIEWER')")
     public IncidentResponse getIncident(@PathVariable UUID id) {
         return incidentService.getIncident(id);
     }
 
     @PatchMapping("/{id}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'OPERATOR')")
     public IncidentResponse updateIncident(
             @PathVariable UUID id,
-            @Valid @RequestBody UpdateIncidentRequest request) {
-        return incidentService.updateIncident(id, request);
+            @Valid @RequestBody UpdateIncidentRequest request,
+            Authentication authentication) {
+        String effectiveActor = (request.actor() == null || request.actor().isBlank())
+                ? authentication.getName()
+                : request.actor();
+        UpdateIncidentRequest normalized = new UpdateIncidentRequest(
+                request.status(),
+                request.note(),
+                effectiveActor
+        );
+        return incidentService.updateIncident(id, normalized);
     }
 
     @PostMapping("/{id}/annotations")
+    @PreAuthorize("hasAnyRole('ADMIN', 'OPERATOR')")
     public ResponseEntity<AnnotationResponse> addAnnotation(
             @PathVariable UUID id,
-            @Valid @RequestBody AddAnnotationRequest request) {
-        AnnotationResponse created = incidentService.addAnnotation(id, request);
+            @Valid @RequestBody AddAnnotationRequest request,
+            Authentication authentication) {
+        String effectiveActor = (request.actor() == null || request.actor().isBlank())
+                ? authentication.getName()
+                : request.actor();
+        AddAnnotationRequest normalized = new AddAnnotationRequest(request.note(), effectiveActor);
+        AnnotationResponse created = incidentService.addAnnotation(id, normalized);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 }
