@@ -1,0 +1,299 @@
+package io.pulseops.notification.service;
+
+import io.pulseops.common.domain.IncidentStatus;
+import io.pulseops.common.events.EscalationTriggeredEvent;
+import io.pulseops.common.events.EventEnvelope;
+import io.pulseops.common.events.IncidentCreatedEvent;
+import io.pulseops.common.events.IncidentStateChangedEvent;
+import io.pulseops.common.events.KafkaTopics;
+import io.pulseops.common.events.NotificationDispatchedEvent;
+import io.pulseops.common.events.NotificationFailedDlqEvent;
+import io.pulseops.common.exception.ResourceNotFoundException;
+import io.pulseops.common.kafka.PulseOpsEventPublisher;
+import io.pulseops.notification.api.dto.NotificationResponse;
+import io.pulseops.notification.domain.NotificationAttemptEntity;
+import io.pulseops.notification.domain.NotificationChannel;
+import io.pulseops.notification.domain.NotificationEntity;
+import io.pulseops.notification.domain.NotificationStatus;
+import io.pulseops.notification.repository.NotificationAttemptRepository;
+import io.pulseops.notification.repository.NotificationRepository;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.retry.support.RetryTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+
+@Service
+@Slf4j
+public class NotificationDispatchService {
+
+    private final NotificationRepository notificationRepository;
+    private final NotificationAttemptRepository attemptRepository;
+    private final Map<NotificationChannel, NotificationChannelSender> senders;
+    private final RetryTemplate retryTemplate;
+    private final PulseOpsEventPublisher eventPublisher;
+    private final String defaultEmailRecipient;
+    private final String defaultSlackWebhookUrl;
+    private final Clock clock;
+
+    @Autowired
+    public NotificationDispatchService(
+            NotificationRepository notificationRepository,
+            NotificationAttemptRepository attemptRepository,
+            List<NotificationChannelSender> senderList,
+            RetryTemplate retryTemplate,
+            PulseOpsEventPublisher eventPublisher,
+            @Value("${pulseops.notification.default-email-recipient:oncall@pulseops.local}") String defaultEmailRecipient,
+            @Value("${pulseops.notification.default-slack-webhook-url:}") String defaultSlackWebhookUrl) {
+        this(
+                notificationRepository,
+                attemptRepository,
+                senderList,
+                retryTemplate,
+                eventPublisher,
+                defaultEmailRecipient,
+                defaultSlackWebhookUrl,
+                Clock.systemUTC()
+        );
+    }
+
+    NotificationDispatchService(
+            NotificationRepository notificationRepository,
+            NotificationAttemptRepository attemptRepository,
+            List<NotificationChannelSender> senderList,
+            RetryTemplate retryTemplate,
+            PulseOpsEventPublisher eventPublisher,
+            String defaultEmailRecipient,
+            String defaultSlackWebhookUrl,
+            Clock clock) {
+        this.notificationRepository = notificationRepository;
+        this.attemptRepository = attemptRepository;
+        this.senders = new EnumMap<>(NotificationChannel.class);
+        for (NotificationChannelSender sender : senderList) {
+            this.senders.put(sender.channel(), sender);
+        }
+        this.retryTemplate = retryTemplate;
+        this.eventPublisher = eventPublisher;
+        this.defaultEmailRecipient = defaultEmailRecipient;
+        this.defaultSlackWebhookUrl = defaultSlackWebhookUrl;
+        this.clock = clock;
+    }
+
+    public void handleIncidentCreated(String sourceEventId, String traceId, IncidentCreatedEvent event) {
+        String subject = "[" + event.priority() + "] New Incident: " + event.title();
+        String body = String.format(
+                "Incident %s opened from %s (%s). Priority: %s. Status: %s.",
+                event.incidentId(), event.source(), event.alertName(), event.priority(), event.status());
+
+        dispatch(sourceEventId, traceId, event.incidentId(), IncidentCreatedEvent.EVENT_TYPE,
+                NotificationChannel.EMAIL, defaultEmailRecipient, subject, body);
+
+        if (defaultSlackWebhookUrl != null && !defaultSlackWebhookUrl.isBlank()) {
+            dispatch(sourceEventId, traceId, event.incidentId(), IncidentCreatedEvent.EVENT_TYPE,
+                    NotificationChannel.SLACK, defaultSlackWebhookUrl.trim(), subject, body);
+        }
+    }
+
+    public void handleIncidentStateChanged(String sourceEventId, String traceId, IncidentStateChangedEvent event) {
+        if (event.newStatus() != IncidentStatus.ACKNOWLEDGED && event.newStatus() != IncidentStatus.RESOLVED) {
+            return;
+        }
+        String subject = "[" + event.priority() + "] Incident " + event.newStatus() + ": " + event.title();
+        String body = String.format(
+                "Incident %s transitioned from %s to %s by %s. Reason: %s",
+                event.incidentId(), event.previousStatus(), event.newStatus(), event.changedBy(), event.reason());
+
+        dispatch(sourceEventId, traceId, event.incidentId(), IncidentStateChangedEvent.EVENT_TYPE,
+                NotificationChannel.EMAIL, defaultEmailRecipient, subject, body);
+    }
+
+    public void handleEscalationTriggered(String sourceEventId, String traceId, EscalationTriggeredEvent event) {
+        String recipient = (event.targetRecipientEmail() == null || event.targetRecipientEmail().isBlank())
+                ? defaultEmailRecipient
+                : event.targetRecipientEmail().trim();
+        String subject = "[" + event.priority() + "] Tier-" + event.tier() + " Escalation: " + event.incidentTitle();
+        String body = String.format(
+                "Incident %s escalated to Tier %d (%s). Immediate response requested.",
+                event.incidentId(), event.tier(), event.targetStatus());
+
+        dispatch(sourceEventId, traceId, event.incidentId(), EscalationTriggeredEvent.EVENT_TYPE,
+                NotificationChannel.EMAIL, recipient, subject, body);
+
+        String slackTarget = (event.slackWebhookUrl() != null && !event.slackWebhookUrl().isBlank())
+                ? event.slackWebhookUrl().trim()
+                : (defaultSlackWebhookUrl == null ? "" : defaultSlackWebhookUrl.trim());
+        if (!slackTarget.isBlank()) {
+            dispatch(sourceEventId, traceId, event.incidentId(), EscalationTriggeredEvent.EVENT_TYPE,
+                    NotificationChannel.SLACK, slackTarget, subject, body);
+        }
+    }
+
+    public void dispatch(
+            String sourceEventId,
+            String traceId,
+            UUID incidentId,
+            String eventType,
+            NotificationChannel channel,
+            String recipient,
+            String subject,
+            String body) {
+        if (notificationRepository.existsBySourceEventIdAndRecipientAndChannel(sourceEventId, recipient, channel)) {
+            log.info("Skipping duplicate notification source_event_id={} channel={} recipient={}",
+                    sourceEventId, channel, recipient);
+            return;
+        }
+
+        Instant start = Instant.now(clock);
+        NotificationEntity entity;
+        try {
+            entity = notificationRepository.save(NotificationEntity.pending(
+                    sourceEventId, incidentId, eventType, channel, recipient, subject, body, start));
+        } catch (DataIntegrityViolationException ex) {
+            log.info("Duplicate notification skipped via DB constraint source_event_id={} channel={} recipient={}",
+                    sourceEventId, channel, recipient);
+            return;
+        }
+
+        NotificationChannelSender sender = senders.get(channel);
+        if (sender == null) {
+            throw new IllegalStateException("No sender configured for channel " + channel);
+        }
+
+        AtomicInteger attemptCounter = new AtomicInteger(0);
+        try {
+            retryTemplate.execute(context -> {
+                int attemptNumber = attemptCounter.incrementAndGet();
+                try {
+                    sender.send(recipient, subject, body);
+                    attemptRepository.save(NotificationAttemptEntity.record(
+                            entity.getId(), attemptNumber, true, null, Instant.now(clock)));
+                    return null;
+                } catch (Exception ex) {
+                    attemptRepository.save(NotificationAttemptEntity.record(
+                            entity.getId(), attemptNumber, false, ex.getMessage(), Instant.now(clock)));
+                    throw ex;
+                }
+            });
+
+            Instant sentAt = Instant.now(clock);
+            entity.markSent(attemptCounter.get(), sentAt);
+            notificationRepository.save(entity);
+
+            NotificationDispatchedEvent dispatched = new NotificationDispatchedEvent(
+                    entity.getId(),
+                    sourceEventId,
+                    incidentId,
+                    channel.name(),
+                    recipient,
+                    NotificationStatus.SENT.name(),
+                    entity.getAttempts(),
+                    sentAt
+            );
+            eventPublisher.publish(
+                    KafkaTopics.NOTIFICATION_DISPATCHED,
+                    entity.getId().toString(),
+                    EventEnvelope.of(
+                            UUID.randomUUID().toString(),
+                            NotificationDispatchedEvent.EVENT_TYPE,
+                            sentAt,
+                            sentAt,
+                            traceId != null ? traceId : UUID.randomUUID().toString(),
+                            dispatched
+                    )
+            );
+        } catch (Exception finalEx) {
+            Instant failedAt = Instant.now(clock);
+            String errorMsg = finalEx.getMessage() == null ? finalEx.getClass().getSimpleName() : finalEx.getMessage();
+            entity.markFailedDlq(attemptCounter.get(), errorMsg, failedAt);
+            notificationRepository.save(entity);
+
+            log.error("Notification delivery failed after {} attempts notification_id={} channel={} recipient={}; routing to DLQ",
+                    entity.getAttempts(), entity.getId(), channel, recipient, finalEx);
+
+            NotificationFailedDlqEvent dlqEvent = new NotificationFailedDlqEvent(
+                    entity.getId(),
+                    sourceEventId,
+                    incidentId,
+                    channel.name(),
+                    recipient,
+                    errorMsg,
+                    entity.getAttempts(),
+                    failedAt
+            );
+            eventPublisher.publish(
+                    KafkaTopics.NOTIFICATION_FAILED_DLQ,
+                    entity.getId().toString(),
+                    EventEnvelope.of(
+                            UUID.randomUUID().toString(),
+                            NotificationFailedDlqEvent.EVENT_TYPE,
+                            failedAt,
+                            failedAt,
+                            traceId != null ? traceId : UUID.randomUUID().toString(),
+                            dlqEvent
+                    )
+            );
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public Page<NotificationResponse> listNotifications(UUID incidentId, NotificationStatus status, Pageable pageable) {
+        Page<NotificationEntity> page;
+        if (incidentId != null && status != null) {
+            page = notificationRepository.findByIncidentIdAndStatus(incidentId, status, pageable);
+        } else if (incidentId != null) {
+            page = notificationRepository.findByIncidentId(incidentId, pageable);
+        } else if (status != null) {
+            page = notificationRepository.findByStatus(status, pageable);
+        } else {
+            page = notificationRepository.findAll(pageable);
+        }
+        return page.map(entity -> toResponse(entity, List.of()));
+    }
+
+    @Transactional(readOnly = true)
+    public NotificationResponse getNotification(UUID id) {
+        NotificationEntity entity = notificationRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Notification", id));
+        List<NotificationResponse.NotificationAttemptResponse> attempts = attemptRepository
+                .findByNotificationIdOrderByAttemptNumberAsc(id)
+                .stream()
+                .map(a -> new NotificationResponse.NotificationAttemptResponse(
+                        a.getId(), a.getAttemptNumber(), a.getStatus(), a.getErrorMessage(), a.getAttemptedAt()))
+                .toList();
+        return toResponse(entity, attempts);
+    }
+
+    private NotificationResponse toResponse(
+            NotificationEntity entity,
+            List<NotificationResponse.NotificationAttemptResponse> attempts) {
+        return new NotificationResponse(
+                entity.getId(),
+                entity.getSourceEventId(),
+                entity.getIncidentId(),
+                entity.getEventType(),
+                entity.getChannel(),
+                entity.getRecipient(),
+                entity.getSubject(),
+                entity.getBody(),
+                entity.getStatus(),
+                entity.getAttempts(),
+                entity.getLastError(),
+                entity.getDispatchedAt(),
+                entity.getCreatedAt(),
+                entity.getUpdatedAt(),
+                attempts
+        );
+    }
+}
