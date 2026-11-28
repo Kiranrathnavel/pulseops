@@ -1,101 +1,101 @@
-# PulseOps — Distributed Incident Management Platform
+# PulseOps
 
-PulseOps is an event-driven incident management and alerting platform sitting between monitoring systems (Prometheus, Grafana, webhooks) and human on-call responders.
+[![CI](https://github.com/Kiranrathnavel/pulseops/actions/workflows/ci.yml/badge.svg)](https://github.com/Kiranrathnavel/pulseops/actions/workflows/ci.yml)
 
-See [pulseops-prd-architecture.md](pulseops-prd-architecture.md) for the complete PRD, architecture diagrams, and phase roadmap.
+Event-driven incident management and alert routing platform built with Java 21, Spring Boot, Apache Kafka, PostgreSQL, Redis, and Keycloak. PulseOps ingests alerts from monitoring webhooks, normalizes and persists payloads, enforces OAuth2/RBAC and API-key authentication at the edge, and drives incident lifecycles asynchronously over Kafka.
 
-## Local Development Prerequisites
+## Architecture
 
-- Docker Desktop (Docker Engine + Compose v2)
+```mermaid
+flowchart LR
+    Prometheus["Monitoring / Webhooks"] -->|POST /webhooks/v1/alerts| GW["API Gateway (:8080)"]
+    Client["Operators / API Clients"] -->|JWT / API Key| GW
+    KC["Keycloak (:9090)"] -. "OIDC / JWKS" .-> GW
+    Eureka["Eureka Server (:8761)"] -. "Service Discovery" .-> GW
+
+    GW --> AIS["Alert Ingestion Service (:8081)"]
+    GW --> ILS["Incident Lifecycle Service (:8083)"]
+
+    AIS -->|202 Accepted + publish| Kafka[("Apache Kafka KRaft<br/>alert.raw")]
+    AIS --> AlertDB[("PostgreSQL<br/>alert_db")]
+    Kafka -->|idempotent consumer| ILS
+    ILS --> IncidentDB[("PostgreSQL<br/>incident_db")]
+```
+
+### Design Highlights
+
+- **Edge Security & Identity Propagation**: Spring Cloud Gateway terminates Keycloak JWTs and validates hashed service-account API keys (`SHA-256`), strips untrusted headers from callers, and forwards signed identity context (`X-PulseOps-*`) downstream.
+- **Event-Driven Ingestion**: `alert-ingestion-service` persists normalized alert records, returns `202 Accepted`, and publishes versioned `EventEnvelope<AlertReceivedEvent>` payloads to Kafka (`alert.raw`).
+- **Idempotent Consumers**: `incident-lifecycle-service` tracks processed `event_id` keys in PostgreSQL (`processed_events`) so Kafka redeliveries never duplicate incidents.
+- **Database-Per-Service**: Isolated PostgreSQL schemas managed via Flyway (`alert_db`, `incident_db`, `keycloak_db`, plus schemas provisioned for upcoming services).
+- **Container-Backed Integration Tests**: Full-stack service tests spin up real PostgreSQL and Kafka containers via Testcontainers rather than H2 mocks.
+
+## Services & Modules
+
+| Module | Port | Status | Responsibility |
+|---|---|---|---|
+| `libs/pulseops-common` | — | Implemented | Shared domain enums, Kafka topics/envelopes, error responses, gateway header auth filter |
+| `services/eureka-server` | `8761` | Implemented | Service registry for internal routing |
+| `services/api-gateway` | `8080` | Implemented | Spring Cloud Gateway, JWT resource server, API-key filter, header sanitization |
+| `services/alert-ingestion-service` | `8081` | Implemented | Webhook alert ingestion, fingerprinting, API-key management, Kafka producer |
+| `services/incident-lifecycle-service` | `8083` | Implemented | Kafka consumer, incident state machine (`OPEN`/`ACK`/`RESOLVED`), annotations |
+| `rule-engine-service` | — | Planned | Rule matching & priority assignment from `alert.raw` |
+| `escalation-service` | — | Planned | Multi-tier escalation workers using `FOR UPDATE SKIP LOCKED` |
+| `notification-service` | — | Planned | Multi-channel dispatch (Email/MailHog, Slack) with DLQ handling |
+| `audit-service` | — | Planned | Append-only event ledger & replay API |
+| `ops-console` | `3000` | Planned | Next.js operator dashboard |
+
+## Prerequisites
+
+- Docker Engine / Docker Desktop (with Compose v2)
 - Java 21 LTS
-- Maven Wrapper (`./mvnw` / `mvnw.cmd`) once application modules are initialized
-- Node.js 20+ (for Phase 1.11 Operator Console)
+- Maven Wrapper (`./mvnw` or `mvnw.cmd`)
 
-## Phase 1.0 — Infrastructure Quick Start
+## Quick Start
 
-1. Copy the example environment file (optional if already created locally):
-
-   ```bash
-   cp .env.example .env
-   ```
-
-2. Start PostgreSQL 15, Redis 7, Apache Kafka (KRaft mode), topic initialization, and Keycloak 24:
-
-   ```bash
-   docker compose up -d
-   ```
-
-3. Verify all services are healthy:
-
-   ```bash
-   docker compose ps
-   ```
-
-### Infrastructure Endpoints
-
-| Service | Host Port | Purpose |
-|---|---|---|
-| PostgreSQL 15 | `localhost:5432` | Pre-initialized service DBs (`incident_core_db`, `alert_db`, `rule_db`, `incident_db`, `escalation_db`, `notification_db`, `audit_db`, `keycloak_db`) |
-| Redis 7 | `localhost:6379` | Exact deduplication (`SETNX`), API-key cache, rule cache |
-| Apache Kafka (KRaft) | `localhost:9092` | Event transport (dual listener: `localhost:9092` host / `kafka:29092` internal) |
-| Keycloak 24 | `http://localhost:9090` | OAuth2 / OIDC Identity Provider (`pulseops` realm auto-imported) |
-
-### Verify Kafka Topics & Messaging
+### 1. Configure Environment
 
 ```bash
-docker exec pulseops-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+cp .env.example .env
 ```
 
-Produce and consume a test event:
+### 2. Start Infrastructure Only (PostgreSQL, Redis, Kafka KRaft, Keycloak)
 
 ```bash
-docker exec -i pulseops-kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic alert.raw <<< '{"event_id":"smoke-1","alert_name":"TestAlert"}'
-docker exec pulseops-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic alert.raw --from-beginning --max-messages 1
+docker compose up -d
+docker compose ps
 ```
 
-### Local Development Realm Users (`pulseops` realm)
-
-> Local development only — do not reuse these credentials outside local Compose.
-
-| Username | Password | Realm Roles |
-|---|---|---|
-| `admin@pulseops.io` | `admin123` | `ADMIN`, `OPERATOR` |
-| `operator@pulseops.io` | `operator123` | `OPERATOR` |
-| `viewer@pulseops.io` | `viewer123` | `VIEWER` |
-
-## Phase 1.3 & 1.4 — Event-Driven Microservices Stack
-
-Run all unit and Testcontainers integration tests across every module (`pulseops-common`, `eureka-server`, `api-gateway`, `alert-ingestion-service`, `incident-lifecycle-service`):
-
-```bash
-./mvnw test
-```
-
-Start the full distributed stack (`Postgres`, `Redis`, `Kafka KRaft`, `Keycloak`, `Eureka`, `API Gateway`, `Alert Ingestion`, `Incident Lifecycle`):
+### 3. Run the Full Microservices Stack
 
 ```bash
 docker compose --profile app up -d --build
 ```
 
-### Application Endpoints
+### Service Endpoints
 
-| Service | Host Port | Purpose |
+| Service | Address | Purpose |
 |---|---|---|
-| API Gateway | `http://localhost:8080` | Public entry point (`/api/v1/alerts`, `/api/v1/api-keys`, `/api/v1/incidents`), JWT & API-key auth |
-| Eureka Server | `http://localhost:8761` | Local service registry dashboard |
-| Keycloak 24 | `http://localhost:9090` | OAuth2 / OIDC provider (`pulseops` realm) |
+| API Gateway | `http://localhost:8080` | Unified API entry point (`/api/v1/alerts`, `/api/v1/api-keys`, `/api/v1/incidents`, `/webhooks/v1/alerts`) |
+| Eureka Dashboard | `http://localhost:8761` | Registered microservice instances |
+| Keycloak | `http://localhost:9090` | OIDC realm (`pulseops`) and token issuer |
+| PostgreSQL 15 | `localhost:5432` | Backing databases for services |
+| Redis 7 | `localhost:6379` | Caching and cooldown/lease store |
+| Apache Kafka | `localhost:9092` | KRaft event broker (`localhost:9092` host, `kafka:29092` internal) |
 
-## Phase Delivery Status
+> [!NOTE]
+> The local Compose Keycloak import provisions development users in the `pulseops` realm (`admin@pulseops.io` / `admin123`, `operator@pulseops.io` / `operator123`, `viewer@pulseops.io` / `viewer123`). These credentials are for local testing only.
 
-- [x] **Phase 1.0:** Docker Compose infrastructure (PostgreSQL 15, Redis 7, Kafka KRaft, Keycloak 24 + `pulseops` realm)
-- [x] **Phase 1.1:** Core monolith (`incident-core`) — Alert ingestion, incident CRUD, Flyway, Testcontainers
-- [x] **Phase 1.2:** Keycloak OAuth2 Resource Server + RBAC (`ADMIN`, `OPERATOR`, `VIEWER`, `SERVICE_ACCOUNT` API keys)
-- [x] **Phase 1.3:** Microservice split (`eureka-server`, `api-gateway`, `alert-ingestion-service`, `incident-lifecycle-service`)
-- [x] **Phase 1.4:** Event-driven ingestion via Apache Kafka (`alert.raw`, versioned `EventEnvelope`, `202 Accepted`, consumer idempotency)
-- [ ] **Phase 1.5:** Rule Engine service
-- [ ] **Phase 1.6:** Notification Dispatch service + MailHog
-- [ ] **Phase 1.7:** Redis deduplication & caching
-- [ ] **Phase 1.8:** Escalation service (`FOR UPDATE SKIP LOCKED`)
-- [ ] **Phase 1.9:** Transactional Outbox pattern
-- [ ] **Phase 1.10:** Formal state machine, Audit ledger & Saga
-- [ ] **Phase 1.11:** Next.js Operator Console
+## Verification
+
+Run all unit tests and Testcontainers integration tests across every module (requires a running Docker daemon):
+
+```bash
+./mvnw verify
+```
+
+Smoke-check Kafka topic creation and event flow locally:
+
+```bash
+docker exec pulseops-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+```
