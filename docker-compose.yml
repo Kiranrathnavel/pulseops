@@ -126,6 +126,21 @@ services:
       retries: 18
       start_period: 30s
 
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    container_name: pulseops-mailhog
+    ports:
+      - "${MAILHOG_SMTP_PORT:-1025}:1025"
+      - "${MAILHOG_UI_PORT:-8025}:8025"
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8025/api/v2/messages >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
   eureka-server:
     profiles: ["app"]
     build:
@@ -155,6 +170,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       kafka:
         condition: service_healthy
       kafka-init:
@@ -166,12 +183,49 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/alert_db
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       EUREKA_URI: http://eureka-server:8761/eureka/
     networks:
       - pulseops-net
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+
+  rule-engine-service:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: services/rule-engine-service/Dockerfile
+    container_name: pulseops-rule-engine
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      eureka-server:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8082
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/rule_db
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      EUREKA_URI: http://eureka-server:8761/eureka/
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/actuator/health | grep -q '\"status\":\"UP\"'"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -186,6 +240,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       kafka:
         condition: service_healthy
       kafka-init:
@@ -197,12 +253,80 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/incident_db
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       EUREKA_URI: http://eureka-server:8761/eureka/
     networks:
       - pulseops-net
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8083/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+
+  escalation-service:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: services/escalation-service/Dockerfile
+    container_name: pulseops-escalation
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      eureka-server:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8084
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/escalation_db
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      EUREKA_URI: http://eureka-server:8761/eureka/
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8084/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+
+  notification-dispatch-service:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: services/notification-dispatch-service/Dockerfile
+    container_name: pulseops-notification-dispatch
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      mailhog:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8085
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/notification_db
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
+      SPRING_MAIL_HOST: mailhog
+      SPRING_MAIL_PORT: 1025
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      EUREKA_URI: http://eureka-server:8761/eureka/
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8085/actuator/health | grep -q '\"status\":\"UP\"'"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -221,7 +345,13 @@ services:
         condition: service_healthy
       alert-ingestion-service:
         condition: service_healthy
+      rule-engine-service:
+        condition: service_healthy
       incident-lifecycle-service:
+        condition: service_healthy
+      escalation-service:
+        condition: service_healthy
+      notification-dispatch-service:
         condition: service_healthy
     environment:
       SERVER_PORT: 8080

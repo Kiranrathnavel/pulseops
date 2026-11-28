@@ -23,7 +23,10 @@
         <module>services/eureka-server</module>
         <module>services/api-gateway</module>
         <module>services/alert-ingestion-service</module>
+        <module>services/rule-engine-service</module>
         <module>services/incident-lifecycle-service</module>
+        <module>services/escalation-service</module>
+        <module>services/notification-dispatch-service</module>
     </modules>
 
     <properties>

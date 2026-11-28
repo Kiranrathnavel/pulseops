@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Kiranrathnavel/pulseops/actions/workflows/ci.yml/badge.svg)](https://github.com/Kiranrathnavel/pulseops/actions/workflows/ci.yml)
 
-Event-driven incident management and alert routing platform built with Java 21, Spring Boot, Apache Kafka, PostgreSQL, Redis, and Keycloak. PulseOps ingests alerts from monitoring webhooks, normalizes and persists payloads, enforces OAuth2/RBAC and API-key authentication at the edge, and drives incident lifecycles asynchronously over Kafka.
+Event-driven incident management and alert routing platform built with Java 21, Spring Boot, Apache Kafka, PostgreSQL, Redis, and Keycloak. PulseOps ingests alerts from monitoring webhooks, evaluates routing rules, suppresses duplicate alert storms, manages incident lifecycles and multi-tier escalations, and dispatches multi-channel notifications asynchronously over Kafka.
 
 ## Architecture
 
@@ -13,35 +13,47 @@ flowchart LR
     KC["Keycloak (:9090)"] -. "OIDC / JWKS" .-> GW
     Eureka["Eureka Server (:8761)"] -. "Service Discovery" .-> GW
 
-    GW --> AIS["Alert Ingestion Service (:8081)"]
-    GW --> ILS["Incident Lifecycle Service (:8083)"]
+    GW --> AIS["Alert Ingestion (:8081)"]
+    GW --> RES["Rule Engine (:8082)"]
+    GW --> ILS["Incident Lifecycle (:8083)"]
+    GW --> ESC["Escalation (:8084)"]
+    GW --> NDS["Notification Dispatch (:8085)"]
 
-    AIS -->|202 Accepted + publish| Kafka[("Apache Kafka KRaft<br/>alert.raw")]
-    AIS --> AlertDB[("PostgreSQL<br/>alert_db")]
-    Kafka -->|idempotent consumer| ILS
-    ILS --> IncidentDB[("PostgreSQL<br/>incident_db")]
+    AIS -->|alert.raw| Kafka[("Apache Kafka KRaft")]
+    Kafka -->|alert.raw| RES
+    RES -->|alert.evaluated| Kafka
+    Kafka -->|alert.evaluated| ILS
+    ILS -->|incident.created / state.changed| Kafka
+    Kafka -->|incident.created / state.changed| ESC
+    Kafka -->|incident.created / state.changed / escalation.triggered| NDS
+    ESC -->|escalation.triggered / cancelled| Kafka
+    Kafka -->|escalation.triggered| ILS
+
+    AIS & RES & ILS <--> Redis[("Redis 7<br/>Dedup · Cache")]
+    NDS -->|SMTP / Webhook| MailHog["MailHog (:8025) / Slack"]
 ```
 
 ### Design Highlights
 
-- **Edge Security & Identity Propagation**: Spring Cloud Gateway terminates Keycloak JWTs and validates hashed service-account API keys (`SHA-256`), strips untrusted headers from callers, and forwards signed identity context (`X-PulseOps-*`) downstream.
-- **Event-Driven Ingestion**: `alert-ingestion-service` persists normalized alert records, returns `202 Accepted`, and publishes versioned `EventEnvelope<AlertReceivedEvent>` payloads to Kafka (`alert.raw`).
-- **Idempotent Consumers**: `incident-lifecycle-service` tracks processed `event_id` keys in PostgreSQL (`processed_events`) so Kafka redeliveries never duplicate incidents.
-- **Database-Per-Service**: Isolated PostgreSQL schemas managed via Flyway (`alert_db`, `incident_db`, `keycloak_db`, plus schemas provisioned for upcoming services).
-- **Container-Backed Integration Tests**: Full-stack service tests spin up real PostgreSQL and Kafka containers via Testcontainers rather than H2 mocks.
+- **Edge Security & Identity Propagation**: Spring Cloud Gateway terminates Keycloak JWTs and validates hashed service-account API keys (`SHA-256`), strips caller identity headers, and injects verified context (`X-User-Id`, `X-Roles`) downstream.
+- **Ranked Rule Filtering**: `rule-engine-service` evaluates incoming `alert.raw` events against ranked rules (glob/regex/label matching) with per-scope rank uniqueness and drops unmatched alert noise before creating incidents.
+- **Redis Deduplication & Caching**: Atomic Redis `SETNX` TTL buckets (`dedup:{fingerprint}:{window}`) suppress alert storms without delaying ingestion, paired with a 5-minute Redis Hash API-key cache (`apikey:{hash}`) evicted immediately on revocation and Redis response caching on rule listings (`rule-list:*`).
+- **Durable `FOR UPDATE SKIP LOCKED` Escalation**: `escalation-service` schedules Tier-2/Tier-3 jobs in PostgreSQL, coordinates workers safely with short row leases (`FOR UPDATE SKIP LOCKED`) so crashed workers recover automatically, and cancels pending jobs when an incident is acknowledged or resolved.
+- **At-Least-Once Notifications & DLQ**: `notification-dispatch-service` enforces PostgreSQL idempotency on `(source_event_id, recipient, channel)`, retries transient SMTP/Slack failures with exponential backoff, records every attempt, and routes exhausted failures to `notification.failed.dlq`.
+- **Container-Backed Integration Tests**: Full-stack tests spin up real PostgreSQL, Kafka, Redis, and MailHog containers via Testcontainers.
 
 ## Services & Modules
 
 | Module | Port | Status | Responsibility |
 |---|---|---|---|
-| `libs/pulseops-common` | — | Implemented | Shared domain enums, Kafka topics/envelopes, error responses, gateway header auth filter |
+| `libs/pulseops-common` | — | Implemented | Shared domain enums, Kafka topics/envelopes, error contracts, gateway security & Kafka auto-config |
 | `services/eureka-server` | `8761` | Implemented | Service registry for internal routing |
 | `services/api-gateway` | `8080` | Implemented | Spring Cloud Gateway, JWT resource server, API-key filter, header sanitization |
-| `services/alert-ingestion-service` | `8081` | Implemented | Webhook alert ingestion, fingerprinting, API-key management, Kafka producer |
-| `services/incident-lifecycle-service` | `8083` | Implemented | Kafka consumer, incident state machine (`OPEN`/`ACK`/`RESOLVED`), annotations |
-| `rule-engine-service` | — | Planned | Rule matching & priority assignment from `alert.raw` |
-| `escalation-service` | — | Planned | Multi-tier escalation workers using `FOR UPDATE SKIP LOCKED` |
-| `notification-service` | — | Planned | Multi-channel dispatch (Email/MailHog, Slack) with DLQ handling |
+| `services/alert-ingestion-service` | `8081` | Implemented | Webhook alert ingestion, fingerprinting, API-key management + Redis cache, Kafka producer |
+| `services/rule-engine-service` | `8082` | Implemented | Rule CRUD, ranked alert evaluation (`alert.raw` to `alert.evaluated`), Redis rule cache |
+| `services/incident-lifecycle-service` | `8083` | Implemented | Redis `SETNX` dedup, incident state machine, escalation transition handling, domain events |
+| `services/escalation-service` | `8084` | Implemented | On-call directory, escalation policies, durable PostgreSQL `SKIP LOCKED` job workers |
+| `services/notification-dispatch-service` | `8085` | Implemented | Email (SMTP/MailHog) + Slack dispatch, exponential backoff retries, attempt log, DLQ |
 | `audit-service` | — | Planned | Append-only event ledger & replay API |
 | `ops-console` | `3000` | Planned | Next.js operator dashboard |
 
@@ -59,7 +71,7 @@ flowchart LR
 cp .env.example .env
 ```
 
-### 2. Start Infrastructure Only (PostgreSQL, Redis, Kafka KRaft, Keycloak)
+### 2. Start Infrastructure Only (PostgreSQL, Redis, Kafka KRaft, Keycloak, MailHog)
 
 ```bash
 docker compose up -d
@@ -76,11 +88,12 @@ docker compose --profile app up -d --build
 
 | Service | Address | Purpose |
 |---|---|---|
-| API Gateway | `http://localhost:8080` | Unified API entry point (`/api/v1/alerts`, `/api/v1/api-keys`, `/api/v1/incidents`, `/webhooks/v1/alerts`) |
+| API Gateway | `http://localhost:8080` | Unified API entry point (`/api/v1/alerts`, `/api/v1/rules`, `/api/v1/incidents`, `/api/v1/escalation-policies`, `/api/v1/teams`, `/api/v1/users`, `/api/v1/notifications`, `/webhooks/v1/alerts`) |
 | Eureka Dashboard | `http://localhost:8761` | Registered microservice instances |
 | Keycloak | `http://localhost:9090` | OIDC realm (`pulseops`) and token issuer |
-| PostgreSQL 15 | `localhost:5432` | Backing databases for services |
-| Redis 7 | `localhost:6379` | Caching and cooldown/lease store |
+| MailHog Web UI | `http://localhost:8025` | Local email inbox inspecting SMTP notifications (SMTP port `1025`) |
+| PostgreSQL 15 | `localhost:5432` | Backing databases (`alert_db`, `rule_db`, `incident_db`, `escalation_db`, `notification_db`, `keycloak_db`) |
+| Redis 7 | `localhost:6379` | Deduplication (`SETNX`) and API-key/rule caches |
 | Apache Kafka | `localhost:9092` | KRaft event broker (`localhost:9092` host, `kafka:29092` internal) |
 
 > [!NOTE]

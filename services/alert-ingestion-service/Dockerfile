@@ -7,7 +7,10 @@ COPY libs/pulseops-common/pom.xml ./libs/pulseops-common/pom.xml
 COPY services/eureka-server/pom.xml ./services/eureka-server/pom.xml
 COPY services/api-gateway/pom.xml ./services/api-gateway/pom.xml
 COPY services/alert-ingestion-service/pom.xml ./services/alert-ingestion-service/pom.xml
+COPY services/rule-engine-service/pom.xml ./services/rule-engine-service/pom.xml
 COPY services/incident-lifecycle-service/pom.xml ./services/incident-lifecycle-service/pom.xml
+COPY services/escalation-service/pom.xml ./services/escalation-service/pom.xml
+COPY services/notification-dispatch-service/pom.xml ./services/notification-dispatch-service/pom.xml
 COPY libs/pulseops-common/src ./libs/pulseops-common/src
 COPY services/alert-ingestion-service/src ./services/alert-ingestion-service/src
 

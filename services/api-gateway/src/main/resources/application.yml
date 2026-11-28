@@ -26,10 +26,22 @@ spring:
               uri: lb://alert-ingestion-service
               predicates:
                 - Path=/api/v1/api-keys/**
+            - id: rule-engine
+              uri: lb://rule-engine-service
+              predicates:
+                - Path=/api/v1/rules/**
             - id: incident-lifecycle
               uri: lb://incident-lifecycle-service
               predicates:
                 - Path=/api/v1/incidents/**
+            - id: escalation-policies
+              uri: lb://escalation-service
+              predicates:
+                - Path=/api/v1/escalation-policies/**,/api/v1/teams/**,/api/v1/users/**
+            - id: notification-dispatch
+              uri: lb://notification-dispatch-service
+              predicates:
+                - Path=/api/v1/notifications/**
             - id: webhook-rewrite-alerts
               uri: lb://alert-ingestion-service
               predicates:

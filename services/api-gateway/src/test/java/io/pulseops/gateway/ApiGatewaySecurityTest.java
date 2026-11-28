@@ -87,7 +87,10 @@ class ApiGatewaySecurityTest {
     static void configureRoutes(DynamicPropertyRegistry registry) {
         String baseUri = "http://localhost:" + downstreamPort;
         registry.add("spring.cloud.discovery.client.simple.instances.alert-ingestion-service[0].uri", () -> baseUri);
+        registry.add("spring.cloud.discovery.client.simple.instances.rule-engine-service[0].uri", () -> baseUri);
         registry.add("spring.cloud.discovery.client.simple.instances.incident-lifecycle-service[0].uri", () -> baseUri);
+        registry.add("spring.cloud.discovery.client.simple.instances.escalation-service[0].uri", () -> baseUri);
+        registry.add("spring.cloud.discovery.client.simple.instances.notification-dispatch-service[0].uri", () -> baseUri);
     }
 
     @Autowired
@@ -125,6 +128,18 @@ class ApiGatewaySecurityTest {
                 .jsonPath("$.path").isEqualTo("/api/v1/incidents")
                 .jsonPath("$.user_id").isEqualTo("operator@pulseops.io")
                 .jsonPath("$.roles").isEqualTo("OPERATOR");
+
+        for (String routePath : List.of("/api/v1/rules", "/api/v1/escalation-policies", "/api/v1/notifications")) {
+            webTestClient.mutateWith(mockJwt()
+                            .jwt(jwt -> jwt.subject("viewer@pulseops.io"))
+                            .authorities(new SimpleGrantedAuthority("ROLE_VIEWER")))
+                    .get().uri(routePath)
+                    .exchange()
+                    .expectStatus().isOk()
+                    .expectBody()
+                    .jsonPath("$.path").isEqualTo(routePath)
+                    .jsonPath("$.roles").isEqualTo("VIEWER");
+        }
     }
 
     @Test
