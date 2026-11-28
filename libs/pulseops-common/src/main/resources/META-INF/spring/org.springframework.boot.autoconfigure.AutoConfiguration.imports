@@ -1,1 +1,2 @@
 io.pulseops.common.config.PulseOpsCommonAutoConfiguration
+io.pulseops.common.kafka.PulseOpsKafkaAutoConfiguration
