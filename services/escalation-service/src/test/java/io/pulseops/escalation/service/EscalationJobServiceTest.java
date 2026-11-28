@@ -1,0 +1,118 @@
+package io.pulseops.escalation.service;
+
+import io.pulseops.common.domain.IncidentPriority;
+import io.pulseops.common.domain.IncidentStatus;
+import io.pulseops.common.events.IncidentStateChangedEvent;
+import io.pulseops.common.events.KafkaTopics;
+import io.pulseops.common.kafka.PulseOpsEventPublisher;
+import io.pulseops.escalation.domain.EscalationJobEntity;
+import io.pulseops.escalation.domain.EscalationJobStatus;
+import io.pulseops.escalation.domain.EscalationPolicyEntity;
+import io.pulseops.escalation.domain.OncallUserEntity;
+import io.pulseops.escalation.repository.EscalationJobRepository;
+import io.pulseops.escalation.repository.EscalationPolicyRepository;
+import io.pulseops.escalation.repository.OncallUserRepository;
+import io.pulseops.escalation.repository.ProcessedEventRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class EscalationJobServiceTest {
+
+    @Mock
+    private EscalationJobRepository jobRepository;
+
+    @Mock
+    private EscalationPolicyRepository policyRepository;
+
+    @Mock
+    private OncallUserRepository userRepository;
+
+    @Mock
+    private ProcessedEventRepository processedEventRepository;
+
+    @Mock
+    private PulseOpsEventPublisher eventPublisher;
+
+    private EscalationJobService service;
+    private final Instant fixedNow = Instant.parse("2026-11-28T12:00:00Z");
+
+    @BeforeEach
+    void setUp() {
+        service = new EscalationJobService(
+                jobRepository,
+                policyRepository,
+                userRepository,
+                processedEventRepository,
+                eventPublisher,
+                30,
+                Clock.fixed(fixedNow, ZoneOffset.UTC)
+        );
+    }
+
+    @Test
+    void cancelsPendingJobAndEmitsCancellationEventOnIncidentAck() {
+        UUID incidentId = UUID.randomUUID();
+        EscalationJobEntity job = EscalationJobEntity.scheduleTier2(
+                incidentId, "HighError", IncidentPriority.P1, UUID.randomUUID(), fixedNow.plusSeconds(60), fixedNow);
+
+        when(processedEventRepository.existsById("state-ack-1")).thenReturn(false);
+        when(jobRepository.findByIncidentIdAndStatusIn(eq(incidentId), anyCollection())).thenReturn(List.of(job));
+
+        IncidentStateChangedEvent stateChanged = new IncidentStateChangedEvent(
+                incidentId, "HighError", IncidentPriority.P1,
+                IncidentStatus.FIRING, IncidentStatus.ACKNOWLEDGED,
+                "operator@pulseops.io", fixedNow, "Acked"
+        );
+
+        service.handleIncidentStateChanged("state-ack-1", "trace-1", stateChanged);
+
+        assertThat(job.getStatus()).isEqualTo(EscalationJobStatus.CANCELLED);
+        verify(jobRepository).saveAll(List.of(job));
+        verify(eventPublisher).publish(eq(KafkaTopics.ESCALATION_CANCELLED), eq(incidentId.toString()), any());
+    }
+
+    @Test
+    void triggersTier2ThenAdvancesToTier3BeforeCompleting() {
+        OncallUserEntity tier2 = OncallUserEntity.create("tier2", "t2@pulseops.io", "Tier 2", null, fixedNow);
+        OncallUserEntity tier3 = OncallUserEntity.create("tier3", "t3@pulseops.io", "Tier 3", null, fixedNow);
+        EscalationPolicyEntity policy = EscalationPolicyEntity.create(
+                "prod-policy", null, 30, 45, tier2.getId(), tier3.getId(), true, true, fixedNow);
+        EscalationJobEntity job = EscalationJobEntity.scheduleTier2(
+                UUID.randomUUID(), "DbDown", IncidentPriority.P1, policy.getId(), fixedNow, fixedNow);
+        job.claimLease("worker-1", fixedNow.plusSeconds(30), fixedNow);
+
+        when(jobRepository.findById(job.getId())).thenReturn(Optional.of(job));
+        when(policyRepository.findById(policy.getId())).thenReturn(Optional.of(policy));
+        when(userRepository.findById(tier2.getId())).thenReturn(Optional.of(tier2));
+        when(userRepository.findById(tier3.getId())).thenReturn(Optional.of(tier3));
+
+        service.executeClaimedJob(job.getId(), "worker-1");
+
+        assertThat(job.getTier()).isEqualTo(3);
+        assertThat(job.getStatus()).isEqualTo(EscalationJobStatus.PENDING);
+        verify(eventPublisher).publish(eq(KafkaTopics.ESCALATION_TRIGGERED), eq(job.getIncidentId().toString()), any());
+
+        job.claimLease("worker-1", fixedNow.plusSeconds(60), fixedNow);
+        service.executeClaimedJob(job.getId(), "worker-1");
+
+        assertThat(job.getStatus()).isEqualTo(EscalationJobStatus.COMPLETED);
+    }
+}
