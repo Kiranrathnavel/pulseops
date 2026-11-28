@@ -50,7 +50,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "eureka.client.enabled=false",
         "pulseops.notification.retry.initial-interval-ms=20",
-        "pulseops.notification.retry.multiplier=1.0",
+        "pulseops.notification.retry.multiplier=1.5",
         "pulseops.notification.retry.max-interval-ms=50"
 })
 @AutoConfigureMockMvc
