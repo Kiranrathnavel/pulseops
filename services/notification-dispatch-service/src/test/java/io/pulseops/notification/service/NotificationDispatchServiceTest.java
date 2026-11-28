@@ -4,7 +4,7 @@ import io.pulseops.common.domain.IncidentPriority;
 import io.pulseops.common.domain.IncidentStatus;
 import io.pulseops.common.events.IncidentCreatedEvent;
 import io.pulseops.common.events.KafkaTopics;
-import io.pulseops.common.kafka.PulseOpsEventPublisher;
+import io.pulseops.common.outbox.OutboxEventWriter;
 import io.pulseops.notification.domain.NotificationAttemptEntity;
 import io.pulseops.notification.domain.NotificationChannel;
 import io.pulseops.notification.domain.NotificationEntity;
@@ -17,18 +17,23 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mail.MailSendException;
 import org.springframework.retry.support.RetryTemplate;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -47,13 +52,23 @@ class NotificationDispatchServiceTest {
     private NotificationChannelSender emailSender;
 
     @Mock
-    private PulseOpsEventPublisher eventPublisher;
+    private OutboxEventWriter outboxEventWriter;
+
+    @Mock
+    private TransactionTemplate transactionTemplate;
 
     private NotificationDispatchService service;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     void setUp() {
         when(emailSender.channel()).thenReturn(NotificationChannel.EMAIL);
+        doAnswer(inv -> {
+            Consumer<TransactionStatus> cb = inv.getArgument(0);
+            cb.accept(mock(TransactionStatus.class));
+            return null;
+        }).when(transactionTemplate).executeWithoutResult(any());
+
         RetryTemplate fastRetry = RetryTemplate.builder()
                 .maxAttempts(3)
                 .fixedBackoff(1L)
@@ -64,7 +79,8 @@ class NotificationDispatchServiceTest {
                 attemptRepository,
                 List.of(emailSender),
                 fastRetry,
-                eventPublisher,
+                outboxEventWriter,
+                transactionTemplate,
                 "oncall@pulseops.local",
                 "",
                 Clock.fixed(Instant.parse("2026-11-28T12:00:00Z"), ZoneOffset.UTC)
@@ -89,8 +105,8 @@ class NotificationDispatchServiceTest {
 
         verify(emailSender, times(3)).send(eq("oncall@pulseops.local"), anyString(), anyString());
         verify(attemptRepository, times(3)).save(any());
-        verify(eventPublisher).publish(eq(KafkaTopics.NOTIFICATION_FAILED_DLQ), anyString(), any());
-        verify(eventPublisher, never()).publish(eq(KafkaTopics.NOTIFICATION_DISPATCHED), anyString(), any());
+        verify(outboxEventWriter).enqueue(any(), any(), any(), eq(KafkaTopics.NOTIFICATION_FAILED_DLQ), anyString(), any());
+        verify(outboxEventWriter, never()).enqueue(any(), any(), any(), eq(KafkaTopics.NOTIFICATION_DISPATCHED), anyString(), any());
     }
 
     @Test
@@ -113,6 +129,6 @@ class NotificationDispatchServiceTest {
 
         verify(emailSender, times(2)).send(eq("oncall@pulseops.local"), anyString(), anyString());
         verify(attemptRepository, times(2)).save(any());
-        verify(eventPublisher).publish(eq(KafkaTopics.NOTIFICATION_DISPATCHED), anyString(), any());
+        verify(outboxEventWriter).enqueue(any(), any(), any(), eq(KafkaTopics.NOTIFICATION_DISPATCHED), anyString(), any());
     }
 }

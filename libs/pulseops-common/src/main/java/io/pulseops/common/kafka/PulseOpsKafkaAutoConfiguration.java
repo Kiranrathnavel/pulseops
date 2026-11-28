@@ -21,7 +21,7 @@ import java.util.Map;
 public class PulseOpsKafkaAutoConfiguration {
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(ProducerFactory.class)
     public ProducerFactory<String, Object> producerFactory(
             @Value("${spring.kafka.bootstrap-servers:localhost:9092}") String bootstrapServers,
             ObjectMapper objectMapper) {
@@ -37,9 +37,28 @@ public class PulseOpsKafkaAutoConfiguration {
     }
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(name = "kafkaTemplate")
     public KafkaTemplate<String, Object> kafkaTemplate(ProducerFactory<String, Object> producerFactory) {
         return new KafkaTemplate<>(producerFactory);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(name = "outboxStringKafkaTemplate")
+    public KafkaTemplate<String, String> outboxStringKafkaTemplate(
+            @Value("${spring.kafka.bootstrap-servers:localhost:9092}") String bootstrapServers,
+            @Value("${pulseops.outbox.kafka-timeout-ms:2000}") int kafkaTimeoutMs) {
+        int safeTimeout = Math.max(500, kafkaTimeoutMs);
+        Map<String, Object> props = new HashMap<>();
+        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
+        props.put(ProducerConfig.ACKS_CONFIG, "all");
+        props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+        props.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, safeTimeout);
+        props.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, safeTimeout);
+        props.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, safeTimeout + 1000);
+
+        ProducerFactory<String, String> factory =
+                new DefaultKafkaProducerFactory<>(props, new StringSerializer(), new StringSerializer());
+        return new KafkaTemplate<>(factory);
     }
 
     @Bean

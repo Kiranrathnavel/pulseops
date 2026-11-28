@@ -6,7 +6,7 @@ import io.pulseops.common.events.AlertEvaluatedEvent;
 import io.pulseops.common.events.AlertReceivedEvent;
 import io.pulseops.common.events.EventEnvelope;
 import io.pulseops.common.events.KafkaTopics;
-import io.pulseops.common.kafka.PulseOpsEventPublisher;
+import io.pulseops.common.outbox.OutboxEventWriter;
 import io.pulseops.rules.api.dto.RuleResponse;
 import io.pulseops.rules.domain.ProcessedEventEntity;
 import io.pulseops.rules.repository.ProcessedEventRepository;
@@ -28,7 +28,7 @@ public class AlertEvaluationService {
     private final RuleService ruleService;
     private final RuleEvaluator ruleEvaluator;
     private final ProcessedEventRepository processedEventRepository;
-    private final PulseOpsEventPublisher eventPublisher;
+    private final OutboxEventWriter outboxEventWriter;
     private final Counter unmatchedCounter;
     private final Clock clock = Clock.systemUTC();
 
@@ -36,12 +36,12 @@ public class AlertEvaluationService {
             RuleService ruleService,
             RuleEvaluator ruleEvaluator,
             ProcessedEventRepository processedEventRepository,
-            PulseOpsEventPublisher eventPublisher,
+            OutboxEventWriter outboxEventWriter,
             ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this.ruleService = ruleService;
         this.ruleEvaluator = ruleEvaluator;
         this.processedEventRepository = processedEventRepository;
-        this.eventPublisher = eventPublisher;
+        this.outboxEventWriter = outboxEventWriter;
         MeterRegistry registry = meterRegistryProvider.getIfAvailable();
         this.unmatchedCounter = registry != null
                 ? registry.counter("pulseops.rule_engine.unmatched_alerts")
@@ -95,7 +95,14 @@ public class AlertEvaluationService {
                 evaluated
         );
 
-        eventPublisher.publish(KafkaTopics.ALERT_EVALUATED, alert.alertFingerprint(), envelope);
+        outboxEventWriter.enqueue(
+                "RuleEvaluation",
+                alert.alertFingerprint(),
+                AlertEvaluatedEvent.EVENT_TYPE,
+                KafkaTopics.ALERT_EVALUATED,
+                alert.alertFingerprint(),
+                envelope
+        );
         processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ALERT_RAW, now));
     }
 }

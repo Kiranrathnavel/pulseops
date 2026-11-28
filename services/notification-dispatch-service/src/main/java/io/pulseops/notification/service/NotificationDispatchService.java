@@ -9,7 +9,7 @@ import io.pulseops.common.events.KafkaTopics;
 import io.pulseops.common.events.NotificationDispatchedEvent;
 import io.pulseops.common.events.NotificationFailedDlqEvent;
 import io.pulseops.common.exception.ResourceNotFoundException;
-import io.pulseops.common.kafka.PulseOpsEventPublisher;
+import io.pulseops.common.outbox.OutboxEventWriter;
 import io.pulseops.notification.api.dto.NotificationResponse;
 import io.pulseops.notification.domain.NotificationAttemptEntity;
 import io.pulseops.notification.domain.NotificationChannel;
@@ -26,6 +26,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -43,7 +44,8 @@ public class NotificationDispatchService {
     private final NotificationAttemptRepository attemptRepository;
     private final Map<NotificationChannel, NotificationChannelSender> senders;
     private final RetryTemplate retryTemplate;
-    private final PulseOpsEventPublisher eventPublisher;
+    private final OutboxEventWriter outboxEventWriter;
+    private final TransactionTemplate transactionTemplate;
     private final String defaultEmailRecipient;
     private final String defaultSlackWebhookUrl;
     private final Clock clock;
@@ -54,7 +56,8 @@ public class NotificationDispatchService {
             NotificationAttemptRepository attemptRepository,
             List<NotificationChannelSender> senderList,
             RetryTemplate retryTemplate,
-            PulseOpsEventPublisher eventPublisher,
+            OutboxEventWriter outboxEventWriter,
+            TransactionTemplate transactionTemplate,
             @Value("${pulseops.notification.default-email-recipient:oncall@pulseops.local}") String defaultEmailRecipient,
             @Value("${pulseops.notification.default-slack-webhook-url:}") String defaultSlackWebhookUrl) {
         this(
@@ -62,7 +65,8 @@ public class NotificationDispatchService {
                 attemptRepository,
                 senderList,
                 retryTemplate,
-                eventPublisher,
+                outboxEventWriter,
+                transactionTemplate,
                 defaultEmailRecipient,
                 defaultSlackWebhookUrl,
                 Clock.systemUTC()
@@ -74,7 +78,8 @@ public class NotificationDispatchService {
             NotificationAttemptRepository attemptRepository,
             List<NotificationChannelSender> senderList,
             RetryTemplate retryTemplate,
-            PulseOpsEventPublisher eventPublisher,
+            OutboxEventWriter outboxEventWriter,
+            TransactionTemplate transactionTemplate,
             String defaultEmailRecipient,
             String defaultSlackWebhookUrl,
             Clock clock) {
@@ -85,7 +90,8 @@ public class NotificationDispatchService {
             this.senders.put(sender.channel(), sender);
         }
         this.retryTemplate = retryTemplate;
-        this.eventPublisher = eventPublisher;
+        this.outboxEventWriter = outboxEventWriter;
+        this.transactionTemplate = transactionTemplate;
         this.defaultEmailRecipient = defaultEmailRecipient;
         this.defaultSlackWebhookUrl = defaultSlackWebhookUrl;
         this.clock = clock;
@@ -188,62 +194,73 @@ public class NotificationDispatchService {
             });
 
             Instant sentAt = Instant.now(clock);
-            entity.markSent(attemptCounter.get(), sentAt);
-            notificationRepository.save(entity);
+            transactionTemplate.executeWithoutResult(txStatus -> {
+                entity.markSent(attemptCounter.get(), sentAt);
+                notificationRepository.save(entity);
 
-            NotificationDispatchedEvent dispatched = new NotificationDispatchedEvent(
-                    entity.getId(),
-                    sourceEventId,
-                    incidentId,
-                    channel.name(),
-                    recipient,
-                    NotificationStatus.SENT.name(),
-                    entity.getAttempts(),
-                    sentAt
-            );
-            eventPublisher.publish(
-                    KafkaTopics.NOTIFICATION_DISPATCHED,
-                    entity.getId().toString(),
-                    EventEnvelope.of(
-                            UUID.randomUUID().toString(),
-                            NotificationDispatchedEvent.EVENT_TYPE,
-                            sentAt,
-                            sentAt,
-                            traceId != null ? traceId : UUID.randomUUID().toString(),
-                            dispatched
-                    )
-            );
+                NotificationDispatchedEvent dispatched = new NotificationDispatchedEvent(
+                        entity.getId(),
+                        sourceEventId,
+                        incidentId,
+                        channel.name(),
+                        recipient,
+                        NotificationStatus.SENT.name(),
+                        entity.getAttempts(),
+                        sentAt
+                );
+                outboxEventWriter.enqueue(
+                        "Notification",
+                        entity.getId().toString(),
+                        NotificationDispatchedEvent.EVENT_TYPE,
+                        KafkaTopics.NOTIFICATION_DISPATCHED,
+                        entity.getId().toString(),
+                        EventEnvelope.of(
+                                UUID.randomUUID().toString(),
+                                NotificationDispatchedEvent.EVENT_TYPE,
+                                sentAt,
+                                sentAt,
+                                traceId != null ? traceId : UUID.randomUUID().toString(),
+                                dispatched
+                        )
+                );
+            });
         } catch (Exception finalEx) {
             Instant failedAt = Instant.now(clock);
             String errorMsg = finalEx.getMessage() == null ? finalEx.getClass().getSimpleName() : finalEx.getMessage();
-            entity.markFailedDlq(attemptCounter.get(), errorMsg, failedAt);
-            notificationRepository.save(entity);
 
             log.error("Notification delivery failed after {} attempts notification_id={} channel={} recipient={}; routing to DLQ",
-                    entity.getAttempts(), entity.getId(), channel, recipient, finalEx);
+                    attemptCounter.get(), entity.getId(), channel, recipient, finalEx);
 
-            NotificationFailedDlqEvent dlqEvent = new NotificationFailedDlqEvent(
-                    entity.getId(),
-                    sourceEventId,
-                    incidentId,
-                    channel.name(),
-                    recipient,
-                    errorMsg,
-                    entity.getAttempts(),
-                    failedAt
-            );
-            eventPublisher.publish(
-                    KafkaTopics.NOTIFICATION_FAILED_DLQ,
-                    entity.getId().toString(),
-                    EventEnvelope.of(
-                            UUID.randomUUID().toString(),
-                            NotificationFailedDlqEvent.EVENT_TYPE,
-                            failedAt,
-                            failedAt,
-                            traceId != null ? traceId : UUID.randomUUID().toString(),
-                            dlqEvent
-                    )
-            );
+            transactionTemplate.executeWithoutResult(txStatus -> {
+                entity.markFailedDlq(attemptCounter.get(), errorMsg, failedAt);
+                notificationRepository.save(entity);
+
+                NotificationFailedDlqEvent dlqEvent = new NotificationFailedDlqEvent(
+                        entity.getId(),
+                        sourceEventId,
+                        incidentId,
+                        channel.name(),
+                        recipient,
+                        errorMsg,
+                        entity.getAttempts(),
+                        failedAt
+                );
+                outboxEventWriter.enqueue(
+                        "Notification",
+                        entity.getId().toString(),
+                        NotificationFailedDlqEvent.EVENT_TYPE,
+                        KafkaTopics.NOTIFICATION_FAILED_DLQ,
+                        entity.getId().toString(),
+                        EventEnvelope.of(
+                                UUID.randomUUID().toString(),
+                                NotificationFailedDlqEvent.EVENT_TYPE,
+                                failedAt,
+                                failedAt,
+                                traceId != null ? traceId : UUID.randomUUID().toString(),
+                                dlqEvent
+                        )
+                );
+            });
         }
     }
 

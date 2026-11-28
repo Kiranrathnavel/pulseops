@@ -5,8 +5,9 @@ import io.pulseops.common.domain.IncidentPriority;
 import io.pulseops.common.domain.IncidentStatus;
 import io.pulseops.common.events.AlertEvaluatedEvent;
 import io.pulseops.common.events.EscalationTriggeredEvent;
+import io.pulseops.common.events.IncidentStateChangedEvent;
 import io.pulseops.common.events.KafkaTopics;
-import io.pulseops.common.kafka.PulseOpsEventPublisher;
+import io.pulseops.common.outbox.OutboxEventWriter;
 import io.pulseops.incident.domain.IncidentEntity;
 import io.pulseops.incident.repository.IncidentAnnotationRepository;
 import io.pulseops.incident.repository.IncidentRepository;
@@ -23,6 +24,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -55,7 +57,7 @@ class IncidentServiceTest {
     private ValueOperations<String, String> valueOperations;
 
     @Mock
-    private PulseOpsEventPublisher eventPublisher;
+    private OutboxEventWriter outboxEventWriter;
 
     private IncidentService incidentService;
     private final Instant fixedNow = Instant.parse("2026-11-28T12:00:00Z");
@@ -68,7 +70,7 @@ class IncidentServiceTest {
                 annotationRepository,
                 processedEventRepository,
                 stringRedisTemplate,
-                eventPublisher,
+                outboxEventWriter,
                 300,
                 Clock.fixed(fixedNow, ZoneOffset.UTC)
         );
@@ -92,7 +94,7 @@ class IncidentServiceTest {
         incidentService.createIncidentFromEvaluatedAlert("evt-2", "trace-1", evaluated);
 
         verify(incidentRepository, never()).save(any());
-        verify(eventPublisher, never()).publish(eq(KafkaTopics.INCIDENT_CREATED), anyString(), any());
+        verify(outboxEventWriter, never()).enqueue(anyString(), anyString(), anyString(), eq(KafkaTopics.INCIDENT_CREATED), anyString(), any());
         verify(processedEventRepository).save(any());
     }
 
@@ -115,7 +117,34 @@ class IncidentServiceTest {
 
         assertThat(incident.getStatus()).isEqualTo(IncidentStatus.ACKNOWLEDGED);
         verify(incidentRepository, never()).save(any());
-        verify(eventPublisher, never()).publish(eq(KafkaTopics.INCIDENT_STATE_CHANGED), anyString(), any());
+        verify(outboxEventWriter, never()).enqueue(anyString(), anyString(), anyString(), eq(KafkaTopics.INCIDENT_STATE_CHANGED), anyString(), any());
         verify(processedEventRepository).save(any());
+    }
+
+    @Test
+    void autoClosesResolvedIncidentsPastCutoffAndEnqueuesOutboxEvent() {
+        Instant oldResolvedTime = fixedNow.minus(Duration.ofHours(25));
+        IncidentEntity resolved = IncidentEntity.openFromAlert(
+                "c".repeat(64), "prometheus", "MemHigh", IncidentPriority.P2, null, oldResolvedTime.minusSeconds(60));
+        resolved.transitionTo(IncidentStatus.RESOLVED, "resolver@pulseops.io", oldResolvedTime);
+
+        when(incidentRepository.findByStatusAndResolvedAtBefore(
+                IncidentStatus.RESOLVED, fixedNow.minus(Duration.ofHours(24))))
+                .thenReturn(List.of(resolved));
+
+        int count = incidentService.autoCloseResolvedIncidents(Duration.ofHours(24));
+
+        assertThat(count).isEqualTo(1);
+        assertThat(resolved.getStatus()).isEqualTo(IncidentStatus.CLOSED);
+        assertThat(resolved.getClosedAt()).isEqualTo(fixedNow);
+        verify(incidentRepository).save(resolved);
+        verify(outboxEventWriter).enqueue(
+                eq("Incident"),
+                eq(resolved.getId().toString()),
+                eq(IncidentStateChangedEvent.EVENT_TYPE),
+                eq(KafkaTopics.INCIDENT_STATE_CHANGED),
+                eq(resolved.getId().toString()),
+                any()
+        );
     }
 }

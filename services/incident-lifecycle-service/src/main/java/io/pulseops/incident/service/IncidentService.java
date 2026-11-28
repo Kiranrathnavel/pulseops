@@ -9,7 +9,7 @@ import io.pulseops.common.events.IncidentCreatedEvent;
 import io.pulseops.common.events.IncidentStateChangedEvent;
 import io.pulseops.common.events.KafkaTopics;
 import io.pulseops.common.exception.ResourceNotFoundException;
-import io.pulseops.common.kafka.PulseOpsEventPublisher;
+import io.pulseops.common.outbox.OutboxEventWriter;
 import io.pulseops.incident.api.dto.AddAnnotationRequest;
 import io.pulseops.incident.api.dto.AnnotationResponse;
 import io.pulseops.incident.api.dto.IncidentResponse;
@@ -47,7 +47,7 @@ public class IncidentService {
     private final IncidentAnnotationRepository annotationRepository;
     private final ProcessedEventRepository processedEventRepository;
     private final StringRedisTemplate stringRedisTemplate;
-    private final PulseOpsEventPublisher eventPublisher;
+    private final OutboxEventWriter outboxEventWriter;
     private final int defaultDedupWindowSeconds;
     private final Clock clock;
 
@@ -57,14 +57,14 @@ public class IncidentService {
             IncidentAnnotationRepository annotationRepository,
             ProcessedEventRepository processedEventRepository,
             StringRedisTemplate stringRedisTemplate,
-            PulseOpsEventPublisher eventPublisher,
+            OutboxEventWriter outboxEventWriter,
             @Value("${pulseops.dedup.default-window-seconds:300}") int defaultDedupWindowSeconds) {
         this(
                 incidentRepository,
                 annotationRepository,
                 processedEventRepository,
                 stringRedisTemplate,
-                eventPublisher,
+                outboxEventWriter,
                 defaultDedupWindowSeconds,
                 Clock.systemUTC()
         );
@@ -75,14 +75,14 @@ public class IncidentService {
             IncidentAnnotationRepository annotationRepository,
             ProcessedEventRepository processedEventRepository,
             StringRedisTemplate stringRedisTemplate,
-            PulseOpsEventPublisher eventPublisher,
+            OutboxEventWriter outboxEventWriter,
             int defaultDedupWindowSeconds,
             Clock clock) {
         this.incidentRepository = incidentRepository;
         this.annotationRepository = annotationRepository;
         this.processedEventRepository = processedEventRepository;
         this.stringRedisTemplate = stringRedisTemplate;
-        this.eventPublisher = eventPublisher;
+        this.outboxEventWriter = outboxEventWriter;
         this.defaultDedupWindowSeconds = Math.max(defaultDedupWindowSeconds, 1);
         this.clock = clock;
     }
@@ -137,7 +137,10 @@ public class IncidentService {
                 event.occurredAt(),
                 now
         );
-        eventPublisher.publish(
+        outboxEventWriter.enqueue(
+                "Incident",
+                incident.getId().toString(),
+                IncidentCreatedEvent.EVENT_TYPE,
                 KafkaTopics.INCIDENT_CREATED,
                 incident.getId().toString(),
                 EventEnvelope.of(
@@ -182,8 +185,22 @@ public class IncidentService {
 
         incident.transitionTo(targetStatus, "escalation-service", now);
         incidentRepository.save(incident);
-        publishStateChanged(incident, previousStatus, "escalation-service", "Tier " + event.tier() + " escalation", now, traceId);
+        enqueueStateChanged(incident, previousStatus, "escalation-service", "Tier " + event.tier() + " escalation", now, traceId);
         processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ESCALATION_TRIGGERED, now));
+    }
+
+    @Transactional
+    public int autoCloseResolvedIncidents(Duration closeAfter) {
+        Instant now = Instant.now(clock);
+        Instant cutoff = now.minus(closeAfter);
+        List<IncidentEntity> resolvedDue = incidentRepository.findByStatusAndResolvedAtBefore(IncidentStatus.RESOLVED, cutoff);
+        for (IncidentEntity incident : resolvedDue) {
+            IncidentStatus previousStatus = incident.getStatus();
+            incident.transitionTo(IncidentStatus.CLOSED, "system", now);
+            incidentRepository.save(incident);
+            enqueueStateChanged(incident, previousStatus, "system", "Auto-closed after resolution window", now, UUID.randomUUID().toString());
+        }
+        return resolvedDue.size();
     }
 
     @Transactional(readOnly = true)
@@ -231,12 +248,11 @@ public class IncidentService {
             IncidentStatus previousStatus = incident.getStatus();
             incident.transitionTo(request.status(), request.actor(), now);
             incidentRepository.save(incident);
-            publishStateChanged(
+            String actorName = (request.actor() == null || request.actor().isBlank()) ? "system" : request.actor().trim();
+            enqueueStateChanged(
                     incident,
                     previousStatus,
-                    incident.getStatus() == IncidentStatus.ACKNOWLEDGED
-                            ? incident.getAcknowledgedBy()
-                            : (request.actor() == null || request.actor().isBlank() ? "system" : request.actor().trim()),
+                    actorName,
                     hasNote ? request.note().trim() : "Status updated via API",
                     now,
                     UUID.randomUUID().toString()
@@ -275,7 +291,7 @@ public class IncidentService {
         return toAnnotationResponse(annotation);
     }
 
-    private void publishStateChanged(
+    private void enqueueStateChanged(
             IncidentEntity incident,
             IncidentStatus previousStatus,
             String changedBy,
@@ -292,7 +308,10 @@ public class IncidentService {
                 now,
                 reason
         );
-        eventPublisher.publish(
+        outboxEventWriter.enqueue(
+                "Incident",
+                incident.getId().toString(),
+                IncidentStateChangedEvent.EVENT_TYPE,
                 KafkaTopics.INCIDENT_STATE_CHANGED,
                 incident.getId().toString(),
                 EventEnvelope.of(

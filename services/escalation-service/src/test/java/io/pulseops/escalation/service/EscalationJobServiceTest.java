@@ -4,7 +4,7 @@ import io.pulseops.common.domain.IncidentPriority;
 import io.pulseops.common.domain.IncidentStatus;
 import io.pulseops.common.events.IncidentStateChangedEvent;
 import io.pulseops.common.events.KafkaTopics;
-import io.pulseops.common.kafka.PulseOpsEventPublisher;
+import io.pulseops.common.outbox.OutboxEventWriter;
 import io.pulseops.escalation.domain.EscalationJobEntity;
 import io.pulseops.escalation.domain.EscalationJobStatus;
 import io.pulseops.escalation.domain.EscalationPolicyEntity;
@@ -49,7 +49,7 @@ class EscalationJobServiceTest {
     private ProcessedEventRepository processedEventRepository;
 
     @Mock
-    private PulseOpsEventPublisher eventPublisher;
+    private OutboxEventWriter outboxEventWriter;
 
     private EscalationJobService service;
     private final Instant fixedNow = Instant.parse("2026-11-28T12:00:00Z");
@@ -61,7 +61,7 @@ class EscalationJobServiceTest {
                 policyRepository,
                 userRepository,
                 processedEventRepository,
-                eventPublisher,
+                outboxEventWriter,
                 30,
                 Clock.fixed(fixedNow, ZoneOffset.UTC)
         );
@@ -86,7 +86,7 @@ class EscalationJobServiceTest {
 
         assertThat(job.getStatus()).isEqualTo(EscalationJobStatus.CANCELLED);
         verify(jobRepository).saveAll(List.of(job));
-        verify(eventPublisher).publish(eq(KafkaTopics.ESCALATION_CANCELLED), eq(incidentId.toString()), any());
+        verify(outboxEventWriter).enqueue(any(), any(), any(), eq(KafkaTopics.ESCALATION_CANCELLED), eq(incidentId.toString()), any());
     }
 
     @Test
@@ -108,7 +108,7 @@ class EscalationJobServiceTest {
 
         assertThat(job.getTier()).isEqualTo(3);
         assertThat(job.getStatus()).isEqualTo(EscalationJobStatus.PENDING);
-        verify(eventPublisher).publish(eq(KafkaTopics.ESCALATION_TRIGGERED), eq(job.getIncidentId().toString()), any());
+        verify(outboxEventWriter).enqueue(any(), any(), any(), eq(KafkaTopics.ESCALATION_TRIGGERED), eq(job.getIncidentId().toString()), any());
 
         job.claimLease("worker-1", fixedNow.plusSeconds(60), fixedNow);
         service.executeClaimedJob(job.getId(), "worker-1");

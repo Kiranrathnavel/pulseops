@@ -5,13 +5,13 @@ import io.pulseops.common.events.EventEnvelope;
 import io.pulseops.common.events.KafkaTopics;
 import io.pulseops.common.exception.DuplicateEventException;
 import io.pulseops.common.exception.ResourceNotFoundException;
+import io.pulseops.common.outbox.OutboxEventWriter;
 import io.pulseops.ingestion.api.dto.AlertDetailResponse;
 import io.pulseops.ingestion.api.dto.AlertIngestRequest;
 import io.pulseops.ingestion.api.dto.AlertIngestResponse;
 import io.pulseops.ingestion.domain.AlertEntity;
 import io.pulseops.ingestion.repository.AlertRepository;
 import lombok.RequiredArgsConstructor;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,7 +20,6 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 @Service
 @RequiredArgsConstructor
@@ -28,7 +27,7 @@ public class AlertIngestionService {
 
     private final AlertRepository alertRepository;
     private final FingerprintService fingerprintService;
-    private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final OutboxEventWriter outboxEventWriter;
     private final Clock clock = Clock.systemUTC();
 
     @Transactional
@@ -82,7 +81,14 @@ public class AlertIngestionService {
                 eventPayload
         );
 
-        publishRawAlert(fingerprint, envelope);
+        outboxEventWriter.enqueue(
+                "Alert",
+                alert.getId().toString(),
+                AlertReceivedEvent.EVENT_TYPE,
+                KafkaTopics.ALERT_RAW,
+                fingerprint,
+                envelope
+        );
 
         return new AlertIngestResponse(
                 alert.getId(),
@@ -112,14 +118,6 @@ public class AlertIngestionService {
                 alert.getRawEnvelope(),
                 alert.getIncidentId()
         );
-    }
-
-    private void publishRawAlert(String key, EventEnvelope<AlertReceivedEvent> envelope) {
-        try {
-            kafkaTemplate.send(KafkaTopics.ALERT_RAW, key, envelope).get(5, TimeUnit.SECONDS);
-        } catch (Exception ex) {
-            throw new IllegalStateException("Failed to publish alert event to Kafka topic " + KafkaTopics.ALERT_RAW, ex);
-        }
     }
 
     private Map<String, Object> buildRawEnvelope(

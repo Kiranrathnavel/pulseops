@@ -10,6 +10,7 @@ import io.pulseops.common.events.EscalationTriggeredEvent;
 import io.pulseops.common.events.EventEnvelope;
 import io.pulseops.common.events.KafkaTopics;
 import io.pulseops.common.security.GatewaySecurityHeaders;
+import io.pulseops.incident.service.IncidentService;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
@@ -50,7 +51,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = {"eureka.client.enabled=false"})
+@SpringBootTest(properties = {
+        "eureka.client.enabled=false",
+        "pulseops.outbox.poll-interval-ms=200",
+        "pulseops.incident.auto-close.scheduler-enabled=false"
+})
 @AutoConfigureMockMvc
 @Testcontainers
 class IncidentLifecycleIntegrationTest {
@@ -80,6 +85,9 @@ class IncidentLifecycleIntegrationTest {
 
     @Autowired
     private StringRedisTemplate redisTemplate;
+
+    @Autowired
+    private IncidentService incidentService;
 
     @Test
     void deduplicatesAlertStormManagesLifecycleAndPublishesDomainEvents() throws Exception {
@@ -189,14 +197,36 @@ class IncidentLifecycleIntegrationTest {
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.code").value("INVALID_STATE_TRANSITION"));
 
+            mockMvc.perform(patch("/api/v1/incidents/" + incidentId)
+                            .header(GatewaySecurityHeaders.HEADER_USER_ID, "operator@pulseops.io")
+                            .header(GatewaySecurityHeaders.HEADER_ROLES, "OPERATOR")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"status\":\"RESOLVED\",\"note\":\"Mitigation verified\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("RESOLVED"))
+                    .andExpect(jsonPath("$.resolved_at").isNotEmpty());
+
+            int autoClosed = incidentService.autoCloseResolvedIncidents(Duration.ZERO);
+            assertThat(autoClosed).isEqualTo(1);
+
+            mockMvc.perform(get("/api/v1/incidents/" + incidentId)
+                            .header(GatewaySecurityHeaders.HEADER_USER_ID, "viewer@pulseops.io")
+                            .header(GatewaySecurityHeaders.HEADER_ROLES, "VIEWER"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("CLOSED"));
+
             List<ConsumerRecord<String, String>> emitted = new ArrayList<>();
             Awaitility.await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
                 ConsumerRecords<String, String> batch = eventConsumer.poll(Duration.ofMillis(500));
                 batch.forEach(emitted::add);
                 long createdCount = emitted.stream().filter(r -> r.topic().equals(KafkaTopics.INCIDENT_CREATED)).count();
                 long stateCount = emitted.stream().filter(r -> r.topic().equals(KafkaTopics.INCIDENT_STATE_CHANGED)).count();
+                boolean closedPublished = emitted.stream()
+                        .filter(r -> r.topic().equals(KafkaTopics.INCIDENT_STATE_CHANGED))
+                        .anyMatch(r -> r.value().contains("\"CLOSED\""));
                 assertThat(createdCount).isEqualTo(2);
-                assertThat(stateCount).isGreaterThanOrEqualTo(2);
+                assertThat(stateCount).isGreaterThanOrEqualTo(4);
+                assertThat(closedPublished).isTrue();
             });
         }
     }

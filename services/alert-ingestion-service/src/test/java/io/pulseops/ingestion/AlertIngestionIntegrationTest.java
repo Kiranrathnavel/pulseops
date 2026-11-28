@@ -9,6 +9,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.serialization.StringDeserializer;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -16,6 +17,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -27,6 +29,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -36,7 +39,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = {"eureka.client.enabled=false"})
+@SpringBootTest(properties = {
+        "eureka.client.enabled=false",
+        "pulseops.outbox.poll-interval-ms=200",
+        "pulseops.outbox.kafka-timeout-ms=1000",
+        "pulseops.outbox.send-timeout-ms=1500"
+})
 @AutoConfigureMockMvc
 @Testcontainers
 class AlertIngestionIntegrationTest {
@@ -67,8 +75,11 @@ class AlertIngestionIntegrationTest {
     @Autowired
     private StringRedisTemplate redisTemplate;
 
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     @Test
-    void managesApiKeysAndPublishesAlertReceivedEventToKafka() throws Exception {
+    void managesApiKeysCachesInRedisAndBuffersOutboxAcrossKafkaOutage() throws Exception {
         mockMvc.perform(post("/api/v1/api-keys")
                         .header(GatewaySecurityHeaders.HEADER_USER_ID, "operator@pulseops.io")
                         .header(GatewaySecurityHeaders.HEADER_ROLES, "OPERATOR")
@@ -126,9 +137,15 @@ class AlertIngestionIntegrationTest {
                 ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName()
         ))) {
             consumer.subscribe(List.of(KafkaTopics.ALERT_RAW));
-            ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(10));
-            assertThat(records.count()).isGreaterThanOrEqualTo(1);
-            ConsumerRecord<String, String> record = records.iterator().next();
+
+            List<ConsumerRecord<String, String>> delivered = new ArrayList<>();
+            Awaitility.await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+                ConsumerRecords<String, String> batch = consumer.poll(Duration.ofMillis(300));
+                batch.forEach(delivered::add);
+                assertThat(delivered).hasSize(1);
+            });
+
+            ConsumerRecord<String, String> record = delivered.get(0);
             assertThat(record.key()).isEqualTo(expectedFingerprint);
 
             JsonNode envelope = objectMapper.readTree(record.value());
@@ -136,6 +153,50 @@ class AlertIngestionIntegrationTest {
             assertThat(envelope.get("event_type").asText()).isEqualTo("AlertReceivedEvent");
             assertThat(envelope.get("payload").get("event_id").asText()).isEqualTo("evt-kafka-001");
             assertThat(envelope.get("payload").get("alert_name").asText()).isEqualTo("DiskFull");
+
+            // Pause Kafka broker to simulate outage, post 5 alerts, then unpause and verify all 5 deliver
+            boolean paused = false;
+            try {
+                kafka.getDockerClient().pauseContainerCmd(kafka.getContainerId()).exec();
+                paused = true;
+
+                for (int i = 1; i <= 5; i++) {
+                    mockMvc.perform(post("/api/v1/alerts")
+                                    .header(GatewaySecurityHeaders.HEADER_USER_ID, "api-key:prometheus-ingest")
+                                    .header(GatewaySecurityHeaders.HEADER_ROLES, "SERVICE_ACCOUNT")
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(objectMapper.writeValueAsString(Map.of(
+                                            "event_id", "evt-outage-" + i,
+                                            "occurred_at", "2026-11-28T14:00:0" + i + "Z",
+                                            "source", "prometheus",
+                                            "alert_name", "OutageBuffered" + i,
+                                            "severity", "HIGH",
+                                            "labels", Map.of("host", "app-" + i)
+                                    ))))
+                            .andExpect(status().isAccepted());
+                }
+
+                Integer pendingDuringOutage = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM outbox_events WHERE status = 'PENDING'", Integer.class);
+                assertThat(pendingDuringOutage).isEqualTo(5);
+            } finally {
+                if (paused) {
+                    kafka.getDockerClient().unpauseContainerCmd(kafka.getContainerId()).exec();
+                }
+            }
+
+            Awaitility.await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                Integer remainingPending = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM outbox_events WHERE status = 'PENDING'", Integer.class);
+                assertThat(remainingPending).isZero();
+            });
+
+            List<ConsumerRecord<String, String>> outageRecovered = new ArrayList<>();
+            Awaitility.await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+                ConsumerRecords<String, String> batch = consumer.poll(Duration.ofMillis(400));
+                batch.forEach(outageRecovered::add);
+                assertThat(outageRecovered).hasSize(5);
+            });
         }
 
         mockMvc.perform(delete("/api/v1/api-keys/" + keyId)

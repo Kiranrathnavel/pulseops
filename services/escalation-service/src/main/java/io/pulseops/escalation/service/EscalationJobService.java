@@ -7,7 +7,7 @@ import io.pulseops.common.events.EventEnvelope;
 import io.pulseops.common.events.IncidentCreatedEvent;
 import io.pulseops.common.events.IncidentStateChangedEvent;
 import io.pulseops.common.events.KafkaTopics;
-import io.pulseops.common.kafka.PulseOpsEventPublisher;
+import io.pulseops.common.outbox.OutboxEventWriter;
 import io.pulseops.escalation.api.dto.PolicyDtos.EscalationJobResponse;
 import io.pulseops.escalation.domain.EscalationJobEntity;
 import io.pulseops.escalation.domain.EscalationJobStatus;
@@ -43,7 +43,7 @@ public class EscalationJobService {
     private final EscalationPolicyRepository policyRepository;
     private final OncallUserRepository userRepository;
     private final ProcessedEventRepository processedEventRepository;
-    private final PulseOpsEventPublisher eventPublisher;
+    private final OutboxEventWriter outboxEventWriter;
     private final int leaseSeconds;
     private final Clock clock;
 
@@ -53,14 +53,14 @@ public class EscalationJobService {
             EscalationPolicyRepository policyRepository,
             OncallUserRepository userRepository,
             ProcessedEventRepository processedEventRepository,
-            PulseOpsEventPublisher eventPublisher,
+            OutboxEventWriter outboxEventWriter,
             @Value("${pulseops.escalation.lease-seconds:30}") int leaseSeconds) {
         this(
                 jobRepository,
                 policyRepository,
                 userRepository,
                 processedEventRepository,
-                eventPublisher,
+                outboxEventWriter,
                 leaseSeconds,
                 Clock.systemUTC()
         );
@@ -71,14 +71,14 @@ public class EscalationJobService {
             EscalationPolicyRepository policyRepository,
             OncallUserRepository userRepository,
             ProcessedEventRepository processedEventRepository,
-            PulseOpsEventPublisher eventPublisher,
+            OutboxEventWriter outboxEventWriter,
             int leaseSeconds,
             Clock clock) {
         this.jobRepository = jobRepository;
         this.policyRepository = policyRepository;
         this.userRepository = userRepository;
         this.processedEventRepository = processedEventRepository;
-        this.eventPublisher = eventPublisher;
+        this.outboxEventWriter = outboxEventWriter;
         this.leaseSeconds = Math.max(leaseSeconds, 1);
         this.clock = clock;
     }
@@ -141,7 +141,10 @@ public class EscalationJobService {
                         "Incident transitioned to " + event.newStatus(),
                         now
                 );
-                eventPublisher.publish(
+                outboxEventWriter.enqueue(
+                        "Escalation",
+                        event.incidentId().toString(),
+                        EscalationCancelledEvent.EVENT_TYPE,
                         KafkaTopics.ESCALATION_CANCELLED,
                         event.incidentId().toString(),
                         EventEnvelope.of(
@@ -209,7 +212,10 @@ public class EscalationJobService {
                 recipient != null ? recipient.getSlackWebhookUrl() : null,
                 now
         );
-        eventPublisher.publish(
+        outboxEventWriter.enqueue(
+                "EscalationJob",
+                job.getId().toString(),
+                EscalationTriggeredEvent.EVENT_TYPE,
                 KafkaTopics.ESCALATION_TRIGGERED,
                 job.getIncidentId().toString(),
                 EventEnvelope.of(

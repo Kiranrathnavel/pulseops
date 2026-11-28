@@ -56,7 +56,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "eureka.client.enabled=false",
         "pulseops.escalation.scheduler-enabled=false",
-        "pulseops.escalation.lease-seconds=30"
+        "pulseops.escalation.lease-seconds=30",
+        "pulseops.outbox.poll-interval-ms=200"
 })
 @AutoConfigureMockMvc
 @Testcontainers

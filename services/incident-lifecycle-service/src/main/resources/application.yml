@@ -39,6 +39,10 @@ spring:
 pulseops:
   dedup:
     default-window-seconds: ${DEDUP_WINDOW_SECONDS:300}
+  incident:
+    auto-close:
+      after: ${INCIDENT_AUTO_CLOSE_AFTER:PT24H}
+      poll-interval-ms: ${INCIDENT_AUTO_CLOSE_POLL_MS:60000}
 
 eureka:
   client:
