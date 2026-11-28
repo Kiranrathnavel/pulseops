@@ -14,11 +14,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -46,9 +48,14 @@ class AlertIngestionIntegrationTest {
     @Container
     static KafkaContainer kafka = new KafkaContainer("apache/kafka-native:3.8.0");
 
+    @Container
+    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+
     @DynamicPropertySource
-    static void configureKafka(DynamicPropertyRegistry registry) {
+    static void configureDependencies(DynamicPropertyRegistry registry) {
         registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
     }
 
     @Autowired
@@ -56,6 +63,9 @@ class AlertIngestionIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private StringRedisTemplate redisTemplate;
 
     @Test
     void managesApiKeysAndPublishesAlertReceivedEventToKafka() throws Exception {
@@ -84,6 +94,8 @@ class AlertIngestionIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.valid").value(true))
                 .andExpect(jsonPath("$.roles").value("SERVICE_ACCOUNT"));
+
+        assertThat(redisTemplate.keys("apikey:*")).hasSize(1);
 
         MvcResult ingestResult = mockMvc.perform(post("/api/v1/alerts")
                         .header(GatewaySecurityHeaders.HEADER_USER_ID, "api-key:prometheus-ingest")
@@ -130,5 +142,13 @@ class AlertIngestionIntegrationTest {
                         .header(GatewaySecurityHeaders.HEADER_USER_ID, "admin@pulseops.io")
                         .header(GatewaySecurityHeaders.HEADER_ROLES, "ADMIN"))
                 .andExpect(status().isNoContent());
+
+        assertThat(redisTemplate.keys("apikey:*")).isEmpty();
+
+        mockMvc.perform(post("/internal/v1/api-keys/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("api_key", rawKey))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.valid").value(false));
     }
 }

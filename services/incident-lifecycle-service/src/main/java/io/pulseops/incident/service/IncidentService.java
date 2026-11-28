@@ -2,9 +2,14 @@ package io.pulseops.incident.service;
 
 import io.pulseops.common.domain.IncidentPriority;
 import io.pulseops.common.domain.IncidentStatus;
-import io.pulseops.common.events.AlertReceivedEvent;
+import io.pulseops.common.events.AlertEvaluatedEvent;
+import io.pulseops.common.events.EscalationTriggeredEvent;
+import io.pulseops.common.events.EventEnvelope;
+import io.pulseops.common.events.IncidentCreatedEvent;
+import io.pulseops.common.events.IncidentStateChangedEvent;
 import io.pulseops.common.events.KafkaTopics;
 import io.pulseops.common.exception.ResourceNotFoundException;
+import io.pulseops.common.kafka.PulseOpsEventPublisher;
 import io.pulseops.incident.api.dto.AddAnnotationRequest;
 import io.pulseops.incident.api.dto.AnnotationResponse;
 import io.pulseops.incident.api.dto.IncidentResponse;
@@ -17,47 +22,168 @@ import io.pulseops.incident.repository.IncidentAnnotationRepository;
 import io.pulseops.incident.repository.IncidentRepository;
 import io.pulseops.incident.repository.ProcessedEventRepository;
 import jakarta.persistence.criteria.Predicate;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 @Slf4j
 public class IncidentService {
 
     private final IncidentRepository incidentRepository;
     private final IncidentAnnotationRepository annotationRepository;
     private final ProcessedEventRepository processedEventRepository;
-    private final Clock clock = Clock.systemUTC();
+    private final StringRedisTemplate stringRedisTemplate;
+    private final PulseOpsEventPublisher eventPublisher;
+    private final int defaultDedupWindowSeconds;
+    private final Clock clock;
+
+    @Autowired
+    public IncidentService(
+            IncidentRepository incidentRepository,
+            IncidentAnnotationRepository annotationRepository,
+            ProcessedEventRepository processedEventRepository,
+            StringRedisTemplate stringRedisTemplate,
+            PulseOpsEventPublisher eventPublisher,
+            @Value("${pulseops.dedup.default-window-seconds:300}") int defaultDedupWindowSeconds) {
+        this(
+                incidentRepository,
+                annotationRepository,
+                processedEventRepository,
+                stringRedisTemplate,
+                eventPublisher,
+                defaultDedupWindowSeconds,
+                Clock.systemUTC()
+        );
+    }
+
+    IncidentService(
+            IncidentRepository incidentRepository,
+            IncidentAnnotationRepository annotationRepository,
+            ProcessedEventRepository processedEventRepository,
+            StringRedisTemplate stringRedisTemplate,
+            PulseOpsEventPublisher eventPublisher,
+            int defaultDedupWindowSeconds,
+            Clock clock) {
+        this.incidentRepository = incidentRepository;
+        this.annotationRepository = annotationRepository;
+        this.processedEventRepository = processedEventRepository;
+        this.stringRedisTemplate = stringRedisTemplate;
+        this.eventPublisher = eventPublisher;
+        this.defaultDedupWindowSeconds = Math.max(defaultDedupWindowSeconds, 1);
+        this.clock = clock;
+    }
 
     @Transactional
-    public void createIncidentFromAlertEvent(String envelopeEventId, AlertReceivedEvent event) {
+    public void createIncidentFromEvaluatedAlert(String envelopeEventId, String traceId, AlertEvaluatedEvent event) {
         if (processedEventRepository.existsById(envelopeEventId)) {
-            log.info("Skipping already processed {} event_id={}", KafkaTopics.ALERT_RAW, envelopeEventId);
+            log.info("Skipping already processed {} event_id={}", KafkaTopics.ALERT_EVALUATED, envelopeEventId);
             return;
         }
 
         Instant now = Instant.now(clock);
+        int windowSeconds = (event.dedupWindowSeconds() != null && event.dedupWindowSeconds() > 0)
+                ? event.dedupWindowSeconds()
+                : defaultDedupWindowSeconds;
+        long windowBucket = now.getEpochSecond() / windowSeconds;
+        String dedupKey = "dedup:" + event.alertFingerprint() + ":" + windowBucket;
+
+        Boolean acquired = stringRedisTemplate.opsForValue()
+                .setIfAbsent(dedupKey, "1", Duration.ofSeconds(windowSeconds));
+        if (Boolean.FALSE.equals(acquired)) {
+            log.info("Suppressed duplicate alert storm for fingerprint={} dedup_key={}",
+                    event.alertFingerprint(), dedupKey);
+            processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ALERT_EVALUATED, now));
+            return;
+        }
+
+        IncidentPriority priority = event.assignedPriority() != null
+                ? event.assignedPriority()
+                : event.severity().toDefaultPriority();
+
         IncidentEntity incident = IncidentEntity.openFromAlert(
                 event.alertFingerprint(),
                 event.source(),
                 event.alertName(),
-                event.severity().toDefaultPriority(),
+                priority,
+                event.escalationPolicyId(),
                 now
         );
         incidentRepository.save(incident);
-        processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ALERT_RAW, now));
+
+        IncidentCreatedEvent createdEvent = new IncidentCreatedEvent(
+                incident.getId(),
+                event.eventId(),
+                incident.getAlertFingerprint(),
+                incident.getTitle(),
+                incident.getSource(),
+                incident.getAlertName(),
+                incident.getPriority(),
+                incident.getStatus(),
+                incident.getEscalationPolicyId(),
+                event.occurredAt(),
+                now
+        );
+        eventPublisher.publish(
+                KafkaTopics.INCIDENT_CREATED,
+                incident.getId().toString(),
+                EventEnvelope.of(
+                        UUID.randomUUID().toString(),
+                        IncidentCreatedEvent.EVENT_TYPE,
+                        now,
+                        now,
+                        traceId != null ? traceId : UUID.randomUUID().toString(),
+                        createdEvent
+                )
+        );
+
+        processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ALERT_EVALUATED, now));
+    }
+
+    @Transactional
+    public void applyEscalation(String envelopeEventId, String traceId, EscalationTriggeredEvent event) {
+        if (processedEventRepository.existsById(envelopeEventId)) {
+            log.info("Skipping already processed {} event_id={}", KafkaTopics.ESCALATION_TRIGGERED, envelopeEventId);
+            return;
+        }
+
+        Instant now = Instant.now(clock);
+        IncidentEntity incident = incidentRepository.findById(event.incidentId()).orElse(null);
+        if (incident == null) {
+            log.warn("Ignoring escalation for missing incident_id={}", event.incidentId());
+            processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ESCALATION_TRIGGERED, now));
+            return;
+        }
+
+        IncidentStatus previousStatus = incident.getStatus();
+        IncidentStatus targetStatus = event.targetStatus();
+        if (previousStatus == IncidentStatus.ACKNOWLEDGED
+                || previousStatus == IncidentStatus.RESOLVED
+                || previousStatus == IncidentStatus.CLOSED
+                || !previousStatus.canTransitionTo(targetStatus)) {
+            log.info("Skipping escalation for incident_id={} current_status={} target_status={}",
+                    incident.getId(), previousStatus, targetStatus);
+            processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ESCALATION_TRIGGERED, now));
+            return;
+        }
+
+        incident.transitionTo(targetStatus, "escalation-service", now);
+        incidentRepository.save(incident);
+        publishStateChanged(incident, previousStatus, "escalation-service", "Tier " + event.tier() + " escalation", now, traceId);
+        processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ESCALATION_TRIGGERED, now));
     }
 
     @Transactional(readOnly = true)
@@ -102,8 +228,19 @@ public class IncidentService {
         Instant now = Instant.now(clock);
 
         if (hasStatus) {
+            IncidentStatus previousStatus = incident.getStatus();
             incident.transitionTo(request.status(), request.actor(), now);
             incidentRepository.save(incident);
+            publishStateChanged(
+                    incident,
+                    previousStatus,
+                    incident.getStatus() == IncidentStatus.ACKNOWLEDGED
+                            ? incident.getAcknowledgedBy()
+                            : (request.actor() == null || request.actor().isBlank() ? "system" : request.actor().trim()),
+                    hasNote ? request.note().trim() : "Status updated via API",
+                    now,
+                    UUID.randomUUID().toString()
+            );
         }
 
         if (hasNote) {
@@ -136,6 +273,37 @@ public class IncidentService {
         );
         annotationRepository.save(annotation);
         return toAnnotationResponse(annotation);
+    }
+
+    private void publishStateChanged(
+            IncidentEntity incident,
+            IncidentStatus previousStatus,
+            String changedBy,
+            String reason,
+            Instant now,
+            String traceId) {
+        IncidentStateChangedEvent stateChanged = new IncidentStateChangedEvent(
+                incident.getId(),
+                incident.getTitle(),
+                incident.getPriority(),
+                previousStatus,
+                incident.getStatus(),
+                changedBy,
+                now,
+                reason
+        );
+        eventPublisher.publish(
+                KafkaTopics.INCIDENT_STATE_CHANGED,
+                incident.getId().toString(),
+                EventEnvelope.of(
+                        UUID.randomUUID().toString(),
+                        IncidentStateChangedEvent.EVENT_TYPE,
+                        now,
+                        now,
+                        traceId != null ? traceId : UUID.randomUUID().toString(),
+                        stateChanged
+                )
+        );
     }
 
     private IncidentEntity findIncidentOrThrow(UUID incidentId) {

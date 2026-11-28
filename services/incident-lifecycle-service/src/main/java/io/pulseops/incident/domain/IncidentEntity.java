@@ -61,6 +61,9 @@ public class IncidentEntity {
     @Column(name = "closed_at")
     private Instant closedAt;
 
+    @Column(name = "escalation_policy_id")
+    private UUID escalationPolicyId;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -76,6 +79,7 @@ public class IncidentEntity {
             String source,
             String alertName,
             IncidentPriority priority,
+            UUID escalationPolicyId,
             Instant now) {
         IncidentEntity incident = new IncidentEntity();
         incident.id = UUID.randomUUID();
@@ -84,6 +88,7 @@ public class IncidentEntity {
         incident.alertName = alertName;
         incident.title = buildTitle(source, alertName);
         incident.priority = priority;
+        incident.escalationPolicyId = escalationPolicyId;
         incident.status = IncidentStatus.FIRING;
         incident.createdAt = now;
         incident.updatedAt = now;

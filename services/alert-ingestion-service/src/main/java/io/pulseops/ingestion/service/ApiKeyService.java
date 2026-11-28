@@ -8,7 +8,9 @@ import io.pulseops.ingestion.api.dto.CreateApiKeyRequest;
 import io.pulseops.ingestion.api.dto.CreateApiKeyResponse;
 import io.pulseops.ingestion.domain.ApiKeyEntity;
 import io.pulseops.ingestion.repository.ApiKeyRepository;
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,21 +19,31 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
+@Slf4j
 public class ApiKeyService {
 
     private static final String SERVICE_ACCOUNT_ROLE = "SERVICE_ACCOUNT";
+    private static final Duration API_KEY_CACHE_TTL = Duration.ofMinutes(5);
 
     private final ApiKeyRepository apiKeyRepository;
+    private final StringRedisTemplate stringRedisTemplate;
     private final SecureRandom secureRandom = new SecureRandom();
     private final Clock clock = Clock.systemUTC();
+
+    @Autowired
+    public ApiKeyService(ApiKeyRepository apiKeyRepository, StringRedisTemplate stringRedisTemplate) {
+        this.apiKeyRepository = apiKeyRepository;
+        this.stringRedisTemplate = stringRedisTemplate;
+    }
 
     @Transactional
     public CreateApiKeyResponse createApiKey(CreateApiKeyRequest request, String createdBy) {
@@ -91,6 +103,7 @@ public class ApiKeyService {
             entity.revoke(Instant.now(clock));
             apiKeyRepository.save(entity);
         }
+        evictFromCache(entity.getKeyPrefix());
     }
 
     @Transactional(readOnly = true)
@@ -104,20 +117,86 @@ public class ApiKeyService {
             return new ApiKeyVerifyResponse(false, null, null);
         }
         String prefix = trimmed.substring(0, dotIndex);
+        String cacheKey = buildCacheKey(prefix);
+
+        Optional<ApiKeyVerifyResponse> cachedResult = verifyFromCache(cacheKey, trimmed);
+        if (cachedResult.isPresent()) {
+            return cachedResult.get();
+        }
+
         Optional<ApiKeyEntity> candidate = apiKeyRepository.findByKeyPrefixAndActiveTrue(prefix);
         if (candidate.isEmpty()) {
             return new ApiKeyVerifyResponse(false, null, null);
         }
         ApiKeyEntity entity = candidate.get();
-        String expectedHash = sha256Hex(entity.getKeySalt() + ":" + trimmed);
-        boolean matches = MessageDigest.isEqual(
-                expectedHash.getBytes(StandardCharsets.UTF_8),
-                entity.getKeyHash().getBytes(StandardCharsets.UTF_8)
-        );
-        if (!matches) {
+        if (!matchesHash(entity.getKeySalt(), entity.getKeyHash(), trimmed)) {
             return new ApiKeyVerifyResponse(false, null, null);
         }
-        return new ApiKeyVerifyResponse(true, "api-key:" + entity.getName(), entity.getRoles());
+
+        String principal = "api-key:" + entity.getName();
+        cacheVerifiedMetadata(cacheKey, entity.getKeySalt(), entity.getKeyHash(), principal, entity.getRoles());
+        return new ApiKeyVerifyResponse(true, principal, entity.getRoles());
+    }
+
+    String buildCacheKey(String prefix) {
+        return "apikey:" + sha256Hex(prefix);
+    }
+
+    private Optional<ApiKeyVerifyResponse> verifyFromCache(String cacheKey, String trimmedRawKey) {
+        try {
+            Map<Object, Object> entries = stringRedisTemplate.opsForHash().entries(cacheKey);
+            if (entries == null || entries.isEmpty()) {
+                return Optional.empty();
+            }
+            Object saltObj = entries.get("salt");
+            Object hashObj = entries.get("hash");
+            Object principalObj = entries.get("principal");
+            Object rolesObj = entries.get("roles");
+            if (!(saltObj instanceof String salt)
+                    || !(hashObj instanceof String hash)
+                    || !(principalObj instanceof String principal)
+                    || !(rolesObj instanceof String roles)) {
+                return Optional.empty();
+            }
+            boolean matches = matchesHash(salt, hash, trimmedRawKey);
+            if (!matches) {
+                return Optional.of(new ApiKeyVerifyResponse(false, null, null));
+            }
+            return Optional.of(new ApiKeyVerifyResponse(true, principal, roles));
+        } catch (Exception ex) {
+            log.warn("Redis API key cache read failed; falling back to PostgreSQL", ex);
+            return Optional.empty();
+        }
+    }
+
+    private void cacheVerifiedMetadata(String cacheKey, String salt, String hash, String principal, String roles) {
+        try {
+            stringRedisTemplate.opsForHash().putAll(cacheKey, Map.of(
+                    "salt", salt,
+                    "hash", hash,
+                    "principal", principal,
+                    "roles", roles
+            ));
+            stringRedisTemplate.expire(cacheKey, API_KEY_CACHE_TTL);
+        } catch (Exception ex) {
+            log.warn("Redis API key cache write failed; continuing without cache", ex);
+        }
+    }
+
+    private void evictFromCache(String prefix) {
+        try {
+            stringRedisTemplate.delete(buildCacheKey(prefix));
+        } catch (Exception ex) {
+            log.warn("Redis API key cache eviction failed for prefix={}", prefix, ex);
+        }
+    }
+
+    private boolean matchesHash(String salt, String expectedHash, String trimmedRawKey) {
+        String actualHash = sha256Hex(salt + ":" + trimmedRawKey);
+        return MessageDigest.isEqual(
+                actualHash.getBytes(StandardCharsets.UTF_8),
+                expectedHash.getBytes(StandardCharsets.UTF_8)
+        );
     }
 
     private String randomHex(int byteLength) {

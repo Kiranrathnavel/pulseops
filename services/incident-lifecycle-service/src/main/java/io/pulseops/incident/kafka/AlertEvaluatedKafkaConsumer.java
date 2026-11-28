@@ -2,7 +2,7 @@ package io.pulseops.incident.kafka;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.pulseops.common.events.AlertReceivedEvent;
+import io.pulseops.common.events.AlertEvaluatedEvent;
 import io.pulseops.common.events.EventEnvelope;
 import io.pulseops.common.events.KafkaTopics;
 import io.pulseops.incident.service.IncidentService;
@@ -14,20 +14,20 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 @Slf4j
-public class AlertRawKafkaConsumer {
+public class AlertEvaluatedKafkaConsumer {
 
-    private static final TypeReference<EventEnvelope<AlertReceivedEvent>> ENVELOPE_TYPE = new TypeReference<>() {};
+    private static final TypeReference<EventEnvelope<AlertEvaluatedEvent>> ENVELOPE_TYPE = new TypeReference<>() {};
 
     private final ObjectMapper objectMapper;
     private final IncidentService incidentService;
 
-    @KafkaListener(topics = KafkaTopics.ALERT_RAW, groupId = "incident-lifecycle-cg")
-    public void onAlertRaw(String payload) throws Exception {
-        EventEnvelope<AlertReceivedEvent> envelope = objectMapper.readValue(payload, ENVELOPE_TYPE);
+    @KafkaListener(topics = KafkaTopics.ALERT_EVALUATED, groupId = "incident-lifecycle-cg")
+    public void onAlertEvaluated(String payload) throws Exception {
+        EventEnvelope<AlertEvaluatedEvent> envelope = objectMapper.readValue(payload, ENVELOPE_TYPE);
         if (envelope == null || envelope.payload() == null) {
-            log.warn("Ignoring malformed {} message with empty payload", KafkaTopics.ALERT_RAW);
+            log.warn("Ignoring malformed {} message with empty payload", KafkaTopics.ALERT_EVALUATED);
             return;
         }
-        incidentService.createIncidentFromAlertEvent(envelope.eventId(), envelope.payload());
+        incidentService.createIncidentFromEvaluatedAlert(envelope.eventId(), envelope.traceId(), envelope.payload());
     }
 }

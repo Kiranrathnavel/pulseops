@@ -1,0 +1,121 @@
+package io.pulseops.incident.service;
+
+import io.pulseops.common.domain.AlertSeverity;
+import io.pulseops.common.domain.IncidentPriority;
+import io.pulseops.common.domain.IncidentStatus;
+import io.pulseops.common.events.AlertEvaluatedEvent;
+import io.pulseops.common.events.EscalationTriggeredEvent;
+import io.pulseops.common.events.KafkaTopics;
+import io.pulseops.common.kafka.PulseOpsEventPublisher;
+import io.pulseops.incident.domain.IncidentEntity;
+import io.pulseops.incident.repository.IncidentAnnotationRepository;
+import io.pulseops.incident.repository.IncidentRepository;
+import io.pulseops.incident.repository.ProcessedEventRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class IncidentServiceTest {
+
+    @Mock
+    private IncidentRepository incidentRepository;
+
+    @Mock
+    private IncidentAnnotationRepository annotationRepository;
+
+    @Mock
+    private ProcessedEventRepository processedEventRepository;
+
+    @Mock
+    private StringRedisTemplate stringRedisTemplate;
+
+    @Mock
+    private ValueOperations<String, String> valueOperations;
+
+    @Mock
+    private PulseOpsEventPublisher eventPublisher;
+
+    private IncidentService incidentService;
+    private final Instant fixedNow = Instant.parse("2026-11-28T12:00:00Z");
+
+    @BeforeEach
+    void setUp() {
+        lenient().when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
+        incidentService = new IncidentService(
+                incidentRepository,
+                annotationRepository,
+                processedEventRepository,
+                stringRedisTemplate,
+                eventPublisher,
+                300,
+                Clock.fixed(fixedNow, ZoneOffset.UTC)
+        );
+    }
+
+    @Test
+    void suppressesDuplicateAlertStormUsingRedisSetnxKey() {
+        String fingerprint = "f".repeat(64);
+        long bucket = fixedNow.getEpochSecond() / 300;
+        String expectedKey = "dedup:" + fingerprint + ":" + bucket;
+
+        when(processedEventRepository.existsById("evt-2")).thenReturn(false);
+        when(valueOperations.setIfAbsent(expectedKey, "1", Duration.ofSeconds(300))).thenReturn(false);
+
+        AlertEvaluatedEvent evaluated = new AlertEvaluatedEvent(
+                UUID.randomUUID(), "evt-2", fixedNow, fixedNow,
+                "prometheus", "DiskFull", AlertSeverity.CRITICAL, fingerprint,
+                Map.of(), UUID.randomUUID(), "crit-rule", IncidentPriority.P1, 300, null
+        );
+
+        incidentService.createIncidentFromEvaluatedAlert("evt-2", "trace-1", evaluated);
+
+        verify(incidentRepository, never()).save(any());
+        verify(eventPublisher, never()).publish(eq(KafkaTopics.INCIDENT_CREATED), anyString(), any());
+        verify(processedEventRepository).save(any());
+    }
+
+    @Test
+    void skipsEscalationIfIncidentAlreadyAcknowledged() {
+        IncidentEntity incident = IncidentEntity.openFromAlert(
+                "a".repeat(64), "prometheus", "Latency", IncidentPriority.P1, null, fixedNow);
+        incident.transitionTo(IncidentStatus.ACKNOWLEDGED, "operator@pulseops.io", fixedNow);
+
+        when(processedEventRepository.existsById("esc-1")).thenReturn(false);
+        when(incidentRepository.findById(incident.getId())).thenReturn(Optional.of(incident));
+
+        EscalationTriggeredEvent escalation = new EscalationTriggeredEvent(
+                UUID.randomUUID(), incident.getId(), incident.getTitle(), IncidentPriority.P1,
+                2, IncidentStatus.ESCALATED, UUID.randomUUID(), UUID.randomUUID(),
+                "oncall2@pulseops.io", null, fixedNow
+        );
+
+        incidentService.applyEscalation("esc-1", "trace-2", escalation);
+
+        assertThat(incident.getStatus()).isEqualTo(IncidentStatus.ACKNOWLEDGED);
+        verify(incidentRepository, never()).save(any());
+        verify(eventPublisher, never()).publish(eq(KafkaTopics.INCIDENT_STATE_CHANGED), anyString(), any());
+        verify(processedEventRepository).save(any());
+    }
+}
