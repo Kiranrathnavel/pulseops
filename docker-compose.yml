@@ -332,6 +332,37 @@ services:
       retries: 12
       start_period: 25s
 
+  audit-service:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: services/audit-service/Dockerfile
+    container_name: pulseops-audit
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      eureka-server:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8086
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/audit_db
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-pulseops}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      EUREKA_URI: http://eureka-server:8761/eureka/
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8086/actuator/health | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 25s
+
   api-gateway:
     profiles: ["app"]
     build:
@@ -352,6 +383,8 @@ services:
       escalation-service:
         condition: service_healthy
       notification-dispatch-service:
+        condition: service_healthy
+      audit-service:
         condition: service_healthy
     environment:
       SERVER_PORT: 8080

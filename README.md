@@ -18,6 +18,7 @@ flowchart LR
     GW --> ILS["Incident Lifecycle (:8083)"]
     GW --> ESC["Escalation (:8084)"]
     GW --> NDS["Notification Dispatch (:8085)"]
+    GW --> AUD["Audit Service (:8086)"]
 
     AIS -->|alert.raw| Kafka[("Apache Kafka KRaft")]
     Kafka -->|alert.raw| RES
@@ -28,6 +29,7 @@ flowchart LR
     Kafka -->|incident.created / state.changed / escalation.triggered| NDS
     ESC -->|escalation.triggered / cancelled| Kafka
     Kafka -->|escalation.triggered| ILS
+    Kafka -->|7 core domain topics| AUD
 
     AIS & RES & ILS <--> Redis[("Redis 7<br/>Dedup · Cache")]
     NDS -->|SMTP / Webhook| MailHog["MailHog (:8025) / Slack"]
@@ -36,25 +38,27 @@ flowchart LR
 ### Design Highlights
 
 - **Edge Security & Identity Propagation**: Spring Cloud Gateway terminates Keycloak JWTs and validates hashed service-account API keys (`SHA-256`), strips caller identity headers, and injects verified context (`X-User-Id`, `X-Roles`) downstream.
+- **Transactional Outbox Delivery**: Every Kafka producer writes serialized `EventEnvelope` payloads into a local PostgreSQL `outbox_events` table inside the same `@Transactional` unit as business state changes; `OutboxPublisher` polls `PENDING` rows with `FOR UPDATE SKIP LOCKED` and buffers outages until Kafka recovers.
 - **Ranked Rule Filtering**: `rule-engine-service` evaluates incoming `alert.raw` events against ranked rules (glob/regex/label matching) with per-scope rank uniqueness and drops unmatched alert noise before creating incidents.
 - **Redis Deduplication & Caching**: Atomic Redis `SETNX` TTL buckets (`dedup:{fingerprint}:{window}`) suppress alert storms without delaying ingestion, paired with a 5-minute Redis Hash API-key cache (`apikey:{hash}`) evicted immediately on revocation and Redis response caching on rule listings (`rule-list:*`).
-- **Durable `FOR UPDATE SKIP LOCKED` Escalation**: `escalation-service` schedules Tier-2/Tier-3 jobs in PostgreSQL, coordinates workers safely with short row leases (`FOR UPDATE SKIP LOCKED`) so crashed workers recover automatically, and cancels pending jobs when an incident is acknowledged or resolved.
+- **Durable `FOR UPDATE SKIP LOCKED` Escalation & Auto-Close**: `escalation-service` schedules Tier-2/Tier-3 jobs in PostgreSQL, coordinates workers safely with short row leases (`FOR UPDATE SKIP LOCKED`), cancels pending jobs when an incident is acknowledged or resolved, and `incident-lifecycle-service` auto-closes stale `RESOLVED` incidents to `CLOSED`.
 - **At-Least-Once Notifications & DLQ**: `notification-dispatch-service` enforces PostgreSQL idempotency on `(source_event_id, recipient, channel)`, retries transient SMTP/Slack failures with exponential backoff, records every attempt, and routes exhausted failures to `notification.failed.dlq`.
+- **Immutable Audit Ledger**: `audit-service` consumes the 7 core domain topics into PostgreSQL JSONB (`audit_events`) and reconstructs full incident timelines; see [Saga Flow & Recovery](docs/saga-flow.md).
 - **Container-Backed Integration Tests**: Full-stack tests spin up real PostgreSQL, Kafka, Redis, and MailHog containers via Testcontainers.
 
 ## Services & Modules
 
 | Module | Port | Status | Responsibility |
 |---|---|---|---|
-| `libs/pulseops-common` | — | Implemented | Shared domain enums, Kafka topics/envelopes, error contracts, gateway security & Kafka auto-config |
+| `libs/pulseops-common` | — | Implemented | Shared domain enums, Kafka topics/envelopes, outbox publisher/writer, error contracts, security auto-config |
 | `services/eureka-server` | `8761` | Implemented | Service registry for internal routing |
 | `services/api-gateway` | `8080` | Implemented | Spring Cloud Gateway, JWT resource server, API-key filter, header sanitization |
-| `services/alert-ingestion-service` | `8081` | Implemented | Webhook alert ingestion, fingerprinting, API-key management + Redis cache, Kafka producer |
+| `services/alert-ingestion-service` | `8081` | Implemented | Webhook alert ingestion, fingerprinting, API-key management + Redis cache, transactional outbox |
 | `services/rule-engine-service` | `8082` | Implemented | Rule CRUD, ranked alert evaluation (`alert.raw` to `alert.evaluated`), Redis rule cache |
-| `services/incident-lifecycle-service` | `8083` | Implemented | Redis `SETNX` dedup, incident state machine, escalation transition handling, domain events |
+| `services/incident-lifecycle-service` | `8083` | Implemented | Redis `SETNX` dedup, incident state machine, auto-close worker, escalation & domain events |
 | `services/escalation-service` | `8084` | Implemented | On-call directory, escalation policies, durable PostgreSQL `SKIP LOCKED` job workers |
 | `services/notification-dispatch-service` | `8085` | Implemented | Email (SMTP/MailHog) + Slack dispatch, exponential backoff retries, attempt log, DLQ |
-| `audit-service` | — | Planned | Append-only event ledger & replay API |
+| `services/audit-service` | `8086` | Implemented | Append-only JSONB event ledger & incident timeline query API |
 | `ops-console` | `3000` | Planned | Next.js operator dashboard |
 
 ## Prerequisites
@@ -88,11 +92,11 @@ docker compose --profile app up -d --build
 
 | Service | Address | Purpose |
 |---|---|---|
-| API Gateway | `http://localhost:8080` | Unified API entry point (`/api/v1/alerts`, `/api/v1/rules`, `/api/v1/incidents`, `/api/v1/escalation-policies`, `/api/v1/teams`, `/api/v1/users`, `/api/v1/notifications`, `/webhooks/v1/alerts`) |
+| API Gateway | `http://localhost:8080` | Unified API entry point (`/api/v1/alerts`, `/api/v1/rules`, `/api/v1/incidents`, `/api/v1/escalation-policies`, `/api/v1/teams`, `/api/v1/users`, `/api/v1/notifications`, `/api/v1/audit`, `/webhooks/v1/alerts`) |
 | Eureka Dashboard | `http://localhost:8761` | Registered microservice instances |
 | Keycloak | `http://localhost:9090` | OIDC realm (`pulseops`) and token issuer |
 | MailHog Web UI | `http://localhost:8025` | Local email inbox inspecting SMTP notifications (SMTP port `1025`) |
-| PostgreSQL 15 | `localhost:5432` | Backing databases (`alert_db`, `rule_db`, `incident_db`, `escalation_db`, `notification_db`, `keycloak_db`) |
+| PostgreSQL 15 | `localhost:5432` | Backing databases (`alert_db`, `rule_db`, `incident_db`, `escalation_db`, `notification_db`, `audit_db`, `keycloak_db`) |
 | Redis 7 | `localhost:6379` | Deduplication (`SETNX`) and API-key/rule caches |
 | Apache Kafka | `localhost:9092` | KRaft event broker (`localhost:9092` host, `kafka:29092` internal) |
 

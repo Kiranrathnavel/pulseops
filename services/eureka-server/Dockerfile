@@ -11,6 +11,7 @@ COPY services/rule-engine-service/pom.xml ./services/rule-engine-service/pom.xml
 COPY services/incident-lifecycle-service/pom.xml ./services/incident-lifecycle-service/pom.xml
 COPY services/escalation-service/pom.xml ./services/escalation-service/pom.xml
 COPY services/notification-dispatch-service/pom.xml ./services/notification-dispatch-service/pom.xml
+COPY services/audit-service/pom.xml ./services/audit-service/pom.xml
 COPY services/eureka-server/src ./services/eureka-server/src
 
 RUN --mount=type=cache,target=/root/.m2 mvn -pl services/eureka-server -am package -DskipTests -B

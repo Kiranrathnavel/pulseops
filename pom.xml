@@ -27,6 +27,7 @@
         <module>services/incident-lifecycle-service</module>
         <module>services/escalation-service</module>
         <module>services/notification-dispatch-service</module>
+        <module>services/audit-service</module>
     </modules>
 
     <properties>

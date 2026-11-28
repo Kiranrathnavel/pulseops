@@ -91,6 +91,7 @@ class ApiGatewaySecurityTest {
         registry.add("spring.cloud.discovery.client.simple.instances.incident-lifecycle-service[0].uri", () -> baseUri);
         registry.add("spring.cloud.discovery.client.simple.instances.escalation-service[0].uri", () -> baseUri);
         registry.add("spring.cloud.discovery.client.simple.instances.notification-dispatch-service[0].uri", () -> baseUri);
+        registry.add("spring.cloud.discovery.client.simple.instances.audit-service[0].uri", () -> baseUri);
     }
 
     @Autowired
@@ -129,7 +130,11 @@ class ApiGatewaySecurityTest {
                 .jsonPath("$.user_id").isEqualTo("operator@pulseops.io")
                 .jsonPath("$.roles").isEqualTo("OPERATOR");
 
-        for (String routePath : List.of("/api/v1/rules", "/api/v1/escalation-policies", "/api/v1/notifications")) {
+        for (String routePath : List.of(
+                "/api/v1/rules",
+                "/api/v1/escalation-policies",
+                "/api/v1/notifications",
+                "/api/v1/audit/events")) {
             webTestClient.mutateWith(mockJwt()
                             .jwt(jwt -> jwt.subject("viewer@pulseops.io"))
                             .authorities(new SimpleGrantedAuthority("ROLE_VIEWER")))
