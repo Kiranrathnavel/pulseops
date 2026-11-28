@@ -18,12 +18,17 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Clock;
 
 @AutoConfiguration(afterName = {
+        "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration",
+        "org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration",
         "org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration",
+        "org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration",
+        "org.springframework.boot.autoconfigure.transaction.TransactionAutoConfiguration",
+        "org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration",
         "org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration",
         "io.pulseops.common.kafka.PulseOpsKafkaAutoConfiguration"
 })
 @ConditionalOnClass({JdbcTemplate.class, KafkaTemplate.class, ObjectMapper.class})
-@ConditionalOnBean({JdbcTemplate.class, ObjectMapper.class})
+@ConditionalOnBean(JdbcTemplate.class)
 @ConditionalOnProperty(prefix = "pulseops.outbox", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class PulseOpsOutboxAutoConfiguration {
 
