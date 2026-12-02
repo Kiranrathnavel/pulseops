@@ -400,3 +400,31 @@ services:
       timeout: 5s
       retries: 12
       start_period: 25s
+
+  ops-console:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: ops-console/Dockerfile
+    container_name: pulseops-ops-console
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      api-gateway:
+        condition: service_healthy
+    environment:
+      PORT: 3000
+      API_GATEWAY_URL: http://localhost:${APP_PORT:-8080}
+      KEYCLOAK_URL: http://localhost:${KEYCLOAK_PORT:-9090}/realms/pulseops
+      KEYCLOAK_CLIENT_ID: pulseops-console
+      MAILHOG_URL: http://localhost:${MAILHOG_UI_PORT:-8025}
+    ports:
+      - "${CONSOLE_PORT:-3000}:3000"
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/runtime-config | grep -q 'apiGatewayUrl'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s

@@ -44,6 +44,7 @@ flowchart LR
 - **Durable `FOR UPDATE SKIP LOCKED` Escalation & Auto-Close**: `escalation-service` schedules Tier-2/Tier-3 jobs in PostgreSQL, coordinates workers safely with short row leases (`FOR UPDATE SKIP LOCKED`), cancels pending jobs when an incident is acknowledged or resolved, and `incident-lifecycle-service` auto-closes stale `RESOLVED` incidents to `CLOSED`.
 - **At-Least-Once Notifications & DLQ**: `notification-dispatch-service` enforces PostgreSQL idempotency on `(source_event_id, recipient, channel)`, retries transient SMTP/Slack failures with exponential backoff, records every attempt, and routes exhausted failures to `notification.failed.dlq`.
 - **Immutable Audit Ledger**: `audit-service` consumes the 7 core domain topics into PostgreSQL JSONB (`audit_events`) and reconstructs full incident timelines; see [Saga Flow & Recovery](docs/saga-flow.md).
+- **Operator Console UI**: Next.js App Router workspace (`ops-console :3000`) authenticated via Keycloak OIDC PKCE, featuring live triage queues, a slide-over incident inspector backed by `audit-service`, rule/escalation editors, notification DLQ inspection, and a webhook simulator.
 - **Container-Backed Integration Tests**: Full-stack tests spin up real PostgreSQL, Kafka, Redis, and MailHog containers via Testcontainers.
 
 ## Services & Modules
@@ -59,12 +60,13 @@ flowchart LR
 | `services/escalation-service` | `8084` | Implemented | On-call directory, escalation policies, durable PostgreSQL `SKIP LOCKED` job workers |
 | `services/notification-dispatch-service` | `8085` | Implemented | Email (SMTP/MailHog) + Slack dispatch, exponential backoff retries, attempt log, DLQ |
 | `services/audit-service` | `8086` | Implemented | Append-only JSONB event ledger & incident timeline query API |
-| `ops-console` | `3000` | Planned | Next.js operator dashboard |
+| `ops-console` | `3000` | Implemented | Next.js operator dashboard (Keycloak PKCE auth, incident triage, audit timeline, rule/policy admin) |
 
 ## Prerequisites
 
 - Docker Engine / Docker Desktop (with Compose v2)
 - Java 21 LTS
+- Node.js 22 LTS & npm (for `ops-console` development outside Docker)
 - Maven Wrapper (`./mvnw` or `mvnw.cmd`)
 
 ## Quick Start
@@ -92,6 +94,7 @@ docker compose --profile app up -d --build
 
 | Service | Address | Purpose |
 |---|---|---|
+| Operator Console | `http://localhost:3000` | Next.js triage dashboard, audit timelines, rules, escalations, and webhook simulator |
 | API Gateway | `http://localhost:8080` | Unified API entry point (`/api/v1/alerts`, `/api/v1/rules`, `/api/v1/incidents`, `/api/v1/escalation-policies`, `/api/v1/teams`, `/api/v1/users`, `/api/v1/notifications`, `/api/v1/audit`, `/webhooks/v1/alerts`) |
 | Eureka Dashboard | `http://localhost:8761` | Registered microservice instances |
 | Keycloak | `http://localhost:9090` | OIDC realm (`pulseops`) and token issuer |

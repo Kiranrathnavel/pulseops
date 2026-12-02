@@ -68,11 +68,44 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  ops-console-test:
+    name: Build & Test Console (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ops-console
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ops-console/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript check, ESLint, Vitest, and Next build
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
+
   verify-containers:
     name: Build Container Image (${{ matrix.service }})
     needs:
       - validate-infra
       - build-and-test
+      - ops-console-test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -80,15 +113,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service:
-          - eureka-server
-          - api-gateway
-          - alert-ingestion-service
-          - rule-engine-service
-          - incident-lifecycle-service
-          - escalation-service
-          - notification-dispatch-service
-          - audit-service
+        include:
+          - service: eureka-server
+            dockerfile: services/eureka-server/Dockerfile
+          - service: api-gateway
+            dockerfile: services/api-gateway/Dockerfile
+          - service: alert-ingestion-service
+            dockerfile: services/alert-ingestion-service/Dockerfile
+          - service: rule-engine-service
+            dockerfile: services/rule-engine-service/Dockerfile
+          - service: incident-lifecycle-service
+            dockerfile: services/incident-lifecycle-service/Dockerfile
+          - service: escalation-service
+            dockerfile: services/escalation-service/Dockerfile
+          - service: notification-dispatch-service
+            dockerfile: services/notification-dispatch-service/Dockerfile
+          - service: audit-service
+            dockerfile: services/audit-service/Dockerfile
+          - service: ops-console
+            dockerfile: ops-console/Dockerfile
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,7 +145,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          file: services/${{ matrix.service }}/Dockerfile
+          file: ${{ matrix.dockerfile }}
           push: false
           load: false
           cache-from: type=gha,scope=${{ matrix.service }}
