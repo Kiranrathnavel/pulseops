@@ -46,6 +46,7 @@ flowchart LR
 - **Immutable Audit Ledger**: `audit-service` consumes the 7 core domain topics into PostgreSQL JSONB (`audit_events`) and reconstructs full incident timelines; see [Saga Flow & Recovery](docs/saga-flow.md).
 - **Operator Console UI**: Next.js App Router workspace (`ops-console :3000`) authenticated via Keycloak OIDC PKCE, featuring live triage queues, a slide-over incident inspector backed by `audit-service`, rule/escalation editors, notification DLQ inspection, and a webhook simulator.
 - **End-to-End Observability**: Every service exposes `/actuator/prometheus`, emits Logstash-compatible structured JSON logs with `traceId`/`spanId` MDC correlation, and propagates W3C `traceparent` across HTTP, WebFlux Gateway, PostgreSQL `outbox_events`, and Apache Kafka into Grafana `otel-lgtm` and Prometheus.
+- **Fault Tolerance & Bulkhead Isolation**: `api-gateway` isolates downstream outages with per-service Resilience4j circuit breakers (`503 SERVICE_UNAVAILABLE` JSON fallbacks), `notification-dispatch-service` separates Email and Slack into independent semaphore bulkheads and circuit breakers, `rule-engine-service` enforces a `100ms` fail-fast `TimeLimiter` on rule evaluation, and `OutboxPublisher` wraps Kafka sends with exponential-backoff retries and a broker circuit breaker.
 - **Container-Backed Integration Tests**: Full-stack tests spin up real PostgreSQL, Kafka, Redis, and MailHog containers via Testcontainers.
 
 ## Services & Modules

@@ -1,5 +1,8 @@
 package io.pulseops.rules.service;
 
+import io.github.resilience4j.timelimiter.TimeLimiter;
+import io.github.resilience4j.timelimiter.TimeLimiterConfig;
+import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.pulseops.common.events.AlertEvaluatedEvent;
@@ -10,16 +13,26 @@ import io.pulseops.common.outbox.OutboxEventWriter;
 import io.pulseops.rules.api.dto.RuleResponse;
 import io.pulseops.rules.domain.ProcessedEventEntity;
 import io.pulseops.rules.repository.ProcessedEventRepository;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @Service
 @Slf4j
@@ -29,23 +42,69 @@ public class AlertEvaluationService {
     private final RuleEvaluator ruleEvaluator;
     private final ProcessedEventRepository processedEventRepository;
     private final OutboxEventWriter outboxEventWriter;
+    private final TimeLimiter evaluationTimeLimiter;
+    private final ExecutorService evaluationExecutor;
     private final Counter unmatchedCounter;
+    private final Counter timeoutCounter;
     private final Clock clock = Clock.systemUTC();
 
+    @Autowired
     public AlertEvaluationService(
             RuleService ruleService,
             RuleEvaluator ruleEvaluator,
             ProcessedEventRepository processedEventRepository,
             OutboxEventWriter outboxEventWriter,
-            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+            ObjectProvider<MeterRegistry> meterRegistryProvider,
+            ObjectProvider<TimeLimiterRegistry> timeLimiterRegistryProvider) {
+        this(
+                ruleService,
+                ruleEvaluator,
+                processedEventRepository,
+                outboxEventWriter,
+                meterRegistryProvider.getIfAvailable(),
+                resolveTimeLimiter(timeLimiterRegistryProvider.getIfAvailable())
+        );
+    }
+
+    AlertEvaluationService(
+            RuleService ruleService,
+            RuleEvaluator ruleEvaluator,
+            ProcessedEventRepository processedEventRepository,
+            OutboxEventWriter outboxEventWriter,
+            MeterRegistry registry,
+            TimeLimiter evaluationTimeLimiter) {
         this.ruleService = ruleService;
         this.ruleEvaluator = ruleEvaluator;
         this.processedEventRepository = processedEventRepository;
         this.outboxEventWriter = outboxEventWriter;
-        MeterRegistry registry = meterRegistryProvider.getIfAvailable();
+        this.evaluationTimeLimiter = evaluationTimeLimiter;
+        AtomicInteger threadId = new AtomicInteger(1);
+        this.evaluationExecutor = Executors.newFixedThreadPool(4, runnable -> {
+            Thread thread = new Thread(runnable, "rule-eval-" + threadId.getAndIncrement());
+            thread.setDaemon(true);
+            return thread;
+        });
         this.unmatchedCounter = registry != null
                 ? registry.counter("pulseops.rule_engine.unmatched_alerts")
                 : null;
+        this.timeoutCounter = registry != null
+                ? registry.counter("pulseops.rule_engine.evaluation_timeouts")
+                : null;
+    }
+
+    private static TimeLimiter resolveTimeLimiter(TimeLimiterRegistry registry) {
+        TimeLimiterConfig config = TimeLimiterConfig.custom()
+                .timeoutDuration(Duration.ofMillis(100))
+                .cancelRunningFuture(true)
+                .build();
+        return registry != null
+                ? registry.timeLimiter("ruleEvaluation", config)
+                : TimeLimiter.of("ruleEvaluation", config);
+    }
+
+    @PreDestroy
+    public void shutdownEvaluationPool() {
+        evaluationExecutor.shutdownNow();
     }
 
     @Transactional
@@ -56,8 +115,7 @@ public class AlertEvaluationService {
         }
 
         Instant now = Instant.now(clock);
-        List<RuleResponse> activeRules = ruleService.getActiveRules().rules();
-        Optional<RuleResponse> match = ruleEvaluator.evaluate(alert, activeRules);
+        Optional<RuleResponse> match = evaluateWithTimeLimit(alert);
 
         if (match.isEmpty()) {
             log.info("No matching rule for alert event_id={} source={} alert_name={}; discarding",
@@ -104,5 +162,35 @@ public class AlertEvaluationService {
                 envelope
         );
         processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ALERT_RAW, now));
+    }
+
+    private Optional<RuleResponse> evaluateWithTimeLimit(AlertReceivedEvent alert) {
+        Map<String, String> mdcContext = MDC.getCopyOfContextMap();
+        Callable<Optional<RuleResponse>> task = () -> {
+            if (mdcContext != null) {
+                MDC.setContextMap(mdcContext);
+            }
+            try {
+                List<RuleResponse> activeRules = ruleService.getActiveRules().rules();
+                return ruleEvaluator.evaluate(alert, activeRules);
+            } finally {
+                MDC.clear();
+            }
+        };
+        try {
+            return evaluationTimeLimiter.executeFutureSupplier(() -> evaluationExecutor.submit(task));
+        } catch (TimeoutException ex) {
+            if (timeoutCounter != null) {
+                timeoutCounter.increment();
+            }
+            log.warn("Rule evaluation exceeded TimeLimiter budget ({}ms) for event_id={} source={} alert_name={}",
+                    evaluationTimeLimiter.getTimeLimiterConfig().getTimeoutDuration().toMillis(),
+                    alert.eventId(), alert.source(), alert.alertName());
+            throw new RuleEvaluationTimeoutException("Rule evaluation exceeded configured timeout", ex);
+        } catch (RuntimeException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new IllegalStateException("Rule evaluation failed unexpectedly", ex);
+        }
     }
 }

@@ -1,6 +1,17 @@
 package io.pulseops.common.outbox;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.github.resilience4j.core.IntervalFunction;
+import io.github.resilience4j.micrometer.tagged.TaggedCircuitBreakerMetrics;
+import io.github.resilience4j.micrometer.tagged.TaggedRetryMetrics;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
+import io.github.resilience4j.retry.RetryRegistry;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.tracing.Tracer;
 import io.micrometer.tracing.propagation.Propagator;
 import org.springframework.beans.factory.ObjectProvider;
@@ -19,6 +30,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.time.Duration;
 
 @AutoConfiguration(afterName = {
         "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration",
@@ -30,6 +42,8 @@ import java.time.Clock;
         "org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration",
         "org.springframework.boot.actuate.autoconfigure.tracing.MicrometerTracingAutoConfiguration",
         "org.springframework.boot.actuate.autoconfigure.tracing.OpenTelemetryAutoConfiguration",
+        "io.github.resilience4j.springboot3.circuitbreaker.autoconfigure.CircuitBreakerAutoConfiguration",
+        "io.github.resilience4j.springboot3.retry.autoconfigure.RetryAutoConfiguration",
         "io.pulseops.common.kafka.PulseOpsKafkaAutoConfiguration"
 })
 @ConditionalOnClass({JdbcTemplate.class, KafkaTemplate.class, ObjectMapper.class})
@@ -63,7 +77,13 @@ public class PulseOpsOutboxAutoConfiguration {
             @Value("${pulseops.outbox.max-retries:20}") int maxRetries,
             @Value("${pulseops.outbox.send-timeout-ms:3000}") long sendTimeoutMs,
             ObjectProvider<Tracer> tracerProvider,
-            ObjectProvider<Propagator> propagatorProvider) {
+            ObjectProvider<Propagator> propagatorProvider,
+            ObjectProvider<RetryRegistry> retryRegistryProvider,
+            ObjectProvider<CircuitBreakerRegistry> circuitBreakerRegistryProvider,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        MeterRegistry meterRegistry = meterRegistryProvider.getIfAvailable();
+        Retry retry = resolveOutboxRetry(retryRegistryProvider.getIfAvailable(), meterRegistry);
+        CircuitBreaker circuitBreaker = resolveOutboxCircuitBreaker(circuitBreakerRegistryProvider.getIfAvailable(), meterRegistry);
         return new OutboxPublisher(
                 jdbcTemplate,
                 transactionTemplate,
@@ -73,8 +93,48 @@ public class PulseOpsOutboxAutoConfiguration {
                 sendTimeoutMs,
                 Clock.systemUTC(),
                 tracerProvider.getIfAvailable(),
-                propagatorProvider.getIfAvailable()
+                propagatorProvider.getIfAvailable(),
+                retry,
+                circuitBreaker
         );
+    }
+
+    private Retry resolveOutboxRetry(RetryRegistry existingRegistry, MeterRegistry meterRegistry) {
+        RetryConfig defaultConfig = RetryConfig.custom()
+                .maxAttempts(2)
+                .intervalFunction(IntervalFunction.ofExponentialBackoff(Duration.ofMillis(100), 2.0))
+                .ignoreExceptions(CallNotPermittedException.class, InterruptedException.class)
+                .build();
+        if (existingRegistry != null) {
+            return existingRegistry.retry("outboxKafkaPublish", defaultConfig);
+        }
+        RetryRegistry localRegistry = RetryRegistry.of(defaultConfig);
+        if (meterRegistry != null) {
+            TaggedRetryMetrics.ofRetryRegistry(localRegistry).bindTo(meterRegistry);
+        }
+        return localRegistry.retry("outboxKafkaPublish");
+    }
+
+    private CircuitBreaker resolveOutboxCircuitBreaker(
+            CircuitBreakerRegistry existingRegistry,
+            MeterRegistry meterRegistry) {
+        CircuitBreakerConfig defaultConfig = CircuitBreakerConfig.custom()
+                .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
+                .slidingWindowSize(6)
+                .minimumNumberOfCalls(4)
+                .failureRateThreshold(50.0f)
+                .waitDurationInOpenState(Duration.ofSeconds(2))
+                .permittedNumberOfCallsInHalfOpenState(2)
+                .automaticTransitionFromOpenToHalfOpenEnabled(true)
+                .build();
+        if (existingRegistry != null) {
+            return existingRegistry.circuitBreaker("outboxKafkaPublish", defaultConfig);
+        }
+        CircuitBreakerRegistry localRegistry = CircuitBreakerRegistry.of(defaultConfig);
+        if (meterRegistry != null) {
+            TaggedCircuitBreakerMetrics.ofCircuitBreakerRegistry(localRegistry).bindTo(meterRegistry);
+        }
+        return localRegistry.circuitBreaker("outboxKafkaPublish");
     }
 
     @Configuration

@@ -24,36 +24,107 @@ spring:
               uri: lb://alert-ingestion-service
               predicates:
                 - Path=/api/v1/alerts/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: alertIngestionCb
+                    fallbackUri: forward:/fallback/alert-ingestion
+                    statusCodes:
+                      - "502"
+                      - "503"
+                      - "504"
             - id: alert-ingestion-api-keys
               uri: lb://alert-ingestion-service
               predicates:
                 - Path=/api/v1/api-keys/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: alertIngestionCb
+                    fallbackUri: forward:/fallback/alert-ingestion
+                    statusCodes:
+                      - "502"
+                      - "503"
+                      - "504"
             - id: rule-engine
               uri: lb://rule-engine-service
               predicates:
                 - Path=/api/v1/rules/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: ruleEngineCb
+                    fallbackUri: forward:/fallback/rule-engine
+                    statusCodes:
+                      - "502"
+                      - "503"
+                      - "504"
             - id: incident-lifecycle
               uri: lb://incident-lifecycle-service
               predicates:
                 - Path=/api/v1/incidents/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: incidentLifecycleCb
+                    fallbackUri: forward:/fallback/incident-lifecycle
+                    statusCodes:
+                      - "502"
+                      - "503"
+                      - "504"
             - id: escalation-policies
               uri: lb://escalation-service
               predicates:
                 - Path=/api/v1/escalation-policies/**,/api/v1/teams/**,/api/v1/users/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: escalationCb
+                    fallbackUri: forward:/fallback/escalation
+                    statusCodes:
+                      - "502"
+                      - "503"
+                      - "504"
             - id: notification-dispatch
               uri: lb://notification-dispatch-service
               predicates:
                 - Path=/api/v1/notifications/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: notificationDispatchCb
+                    fallbackUri: forward:/fallback/notification-dispatch
+                    statusCodes:
+                      - "502"
+                      - "503"
+                      - "504"
             - id: audit-service
               uri: lb://audit-service
               predicates:
                 - Path=/api/v1/audit/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    name: auditServiceCb
+                    fallbackUri: forward:/fallback/audit
+                    statusCodes:
+                      - "502"
+                      - "503"
+                      - "504"
             - id: webhook-rewrite-alerts
               uri: lb://alert-ingestion-service
               predicates:
                 - Path=/webhooks/v1/alerts/**
               filters:
                 - RewritePath=/webhooks/(?<segment>.*), /api/${segment}
+                - name: CircuitBreaker
+                  args:
+                    name: alertIngestionCb
+                    fallbackUri: forward:/fallback/alert-ingestion
+                    statusCodes:
+                      - "502"
+                      - "503"
+                      - "504"
 
 eureka:
   client:
@@ -71,6 +142,9 @@ pulseops:
     api-key-verify-url: ${API_KEY_VERIFY_URL:http://alert-ingestion-service/internal/v1/api-keys/verify}
 
 management:
+  health:
+    circuitbreakers:
+      enabled: true
   endpoints:
     access:
       default: none
@@ -106,3 +180,51 @@ logging:
       console: ${LOG_STRUCTURED_FORMAT:}
   pattern:
     correlation: "[${spring.application.name:},%X{traceId:-},%X{spanId:-}] "
+
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 15s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        register-health-indicator: true
+    instances:
+      alertIngestionCb:
+        base-config: default
+      ruleEngineCb:
+        base-config: default
+      incidentLifecycleCb:
+        base-config: default
+      escalationCb:
+        base-config: default
+      notificationDispatchCb:
+        base-config: default
+      auditServiceCb:
+        base-config: default
+      apiKeyVerifyCb:
+        base-config: default
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: ${GATEWAY_CALL_TIMEOUT:5s}
+        cancel-running-future: true
+    instances:
+      alertIngestionCb:
+        base-config: default
+      ruleEngineCb:
+        base-config: default
+      incidentLifecycleCb:
+        base-config: default
+      escalationCb:
+        base-config: default
+      notificationDispatchCb:
+        base-config: default
+      auditServiceCb:
+        base-config: default
+      apiKeyVerifyCb:
+        base-config: default

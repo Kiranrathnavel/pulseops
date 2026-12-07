@@ -15,6 +15,14 @@ import io.pulseops.notification.domain.NotificationAttemptEntity;
 import io.pulseops.notification.domain.NotificationChannel;
 import io.pulseops.notification.domain.NotificationEntity;
 import io.pulseops.notification.domain.NotificationStatus;
+import io.github.resilience4j.bulkhead.Bulkhead;
+import io.github.resilience4j.bulkhead.BulkheadConfig;
+import io.github.resilience4j.bulkhead.BulkheadFullException;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -33,6 +41,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.List;
@@ -53,6 +62,8 @@ public class NotificationDispatchService {
     private final TransactionTemplate transactionTemplate;
     private final String defaultEmailRecipient;
     private final String defaultSlackWebhookUrl;
+    private final BulkheadRegistry bulkheadRegistry;
+    private final CircuitBreakerRegistry circuitBreakerRegistry;
     private final MeterRegistry meterRegistry;
     private final Clock clock;
 
@@ -66,6 +77,8 @@ public class NotificationDispatchService {
             TransactionTemplate transactionTemplate,
             @Value("${pulseops.notification.default-email-recipient:oncall@pulseops.local}") String defaultEmailRecipient,
             @Value("${pulseops.notification.default-slack-webhook-url:}") String defaultSlackWebhookUrl,
+            ObjectProvider<BulkheadRegistry> bulkheadRegistryProvider,
+            ObjectProvider<CircuitBreakerRegistry> circuitBreakerRegistryProvider,
             ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this(
                 notificationRepository,
@@ -76,6 +89,8 @@ public class NotificationDispatchService {
                 transactionTemplate,
                 defaultEmailRecipient,
                 defaultSlackWebhookUrl,
+                bulkheadRegistryProvider.getIfAvailable(NotificationDispatchService::defaultBulkheadRegistry),
+                circuitBreakerRegistryProvider.getIfAvailable(NotificationDispatchService::defaultCircuitBreakerRegistry),
                 meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new),
                 Clock.systemUTC()
         );
@@ -100,6 +115,8 @@ public class NotificationDispatchService {
                 transactionTemplate,
                 defaultEmailRecipient,
                 defaultSlackWebhookUrl,
+                defaultBulkheadRegistry(),
+                defaultCircuitBreakerRegistry(),
                 new SimpleMeterRegistry(),
                 clock
         );
@@ -116,6 +133,35 @@ public class NotificationDispatchService {
             String defaultSlackWebhookUrl,
             MeterRegistry meterRegistry,
             Clock clock) {
+        this(
+                notificationRepository,
+                attemptRepository,
+                senderList,
+                retryTemplate,
+                outboxEventWriter,
+                transactionTemplate,
+                defaultEmailRecipient,
+                defaultSlackWebhookUrl,
+                defaultBulkheadRegistry(),
+                defaultCircuitBreakerRegistry(),
+                meterRegistry,
+                clock
+        );
+    }
+
+    NotificationDispatchService(
+            NotificationRepository notificationRepository,
+            NotificationAttemptRepository attemptRepository,
+            List<NotificationChannelSender> senderList,
+            RetryTemplate retryTemplate,
+            OutboxEventWriter outboxEventWriter,
+            TransactionTemplate transactionTemplate,
+            String defaultEmailRecipient,
+            String defaultSlackWebhookUrl,
+            BulkheadRegistry bulkheadRegistry,
+            CircuitBreakerRegistry circuitBreakerRegistry,
+            MeterRegistry meterRegistry,
+            Clock clock) {
         this.notificationRepository = notificationRepository;
         this.attemptRepository = attemptRepository;
         this.senders = new EnumMap<>(NotificationChannel.class);
@@ -127,8 +173,29 @@ public class NotificationDispatchService {
         this.transactionTemplate = transactionTemplate;
         this.defaultEmailRecipient = defaultEmailRecipient;
         this.defaultSlackWebhookUrl = defaultSlackWebhookUrl;
+        this.bulkheadRegistry = bulkheadRegistry;
+        this.circuitBreakerRegistry = circuitBreakerRegistry;
         this.meterRegistry = meterRegistry;
         this.clock = clock;
+    }
+
+    private static BulkheadRegistry defaultBulkheadRegistry() {
+        return BulkheadRegistry.of(BulkheadConfig.custom()
+                .maxConcurrentCalls(5)
+                .maxWaitDuration(Duration.ZERO)
+                .build());
+    }
+
+    private static CircuitBreakerRegistry defaultCircuitBreakerRegistry() {
+        return CircuitBreakerRegistry.of(CircuitBreakerConfig.custom()
+                .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
+                .slidingWindowSize(6)
+                .minimumNumberOfCalls(4)
+                .failureRateThreshold(50.0f)
+                .waitDurationInOpenState(Duration.ofSeconds(10))
+                .permittedNumberOfCallsInHalfOpenState(2)
+                .automaticTransitionFromOpenToHalfOpenEnabled(true)
+                .build());
     }
 
     public void handleIncidentCreated(String sourceEventId, String traceId, IncidentCreatedEvent event) {
@@ -211,15 +278,28 @@ public class NotificationDispatchService {
             throw new IllegalStateException("No sender configured for channel " + channel);
         }
 
+        String resilienceKey = resilienceInstanceName(channel);
+        Bulkhead bulkhead = bulkheadRegistry.bulkhead(resilienceKey);
+        CircuitBreaker circuitBreaker = circuitBreakerRegistry.circuitBreaker(resilienceKey);
+        Runnable guardedSend = CircuitBreaker.decorateRunnable(
+                circuitBreaker,
+                Bulkhead.decorateRunnable(bulkhead, () -> sender.send(recipient, subject, body))
+        );
+
         AtomicInteger attemptCounter = new AtomicInteger(0);
         try {
             retryTemplate.execute(context -> {
                 int attemptNumber = attemptCounter.incrementAndGet();
                 try {
-                    sender.send(recipient, subject, body);
+                    guardedSend.run();
                     attemptRepository.save(NotificationAttemptEntity.record(
                             entity.getId(), attemptNumber, true, null, Instant.now(clock)));
                     return null;
+                } catch (CallNotPermittedException | BulkheadFullException fastFailEx) {
+                    context.setExhaustedOnly();
+                    attemptRepository.save(NotificationAttemptEntity.record(
+                            entity.getId(), attemptNumber, false, fastFailEx.getMessage(), Instant.now(clock)));
+                    throw fastFailEx;
                 } catch (Exception ex) {
                     attemptRepository.save(NotificationAttemptEntity.record(
                             entity.getId(), attemptNumber, false, ex.getMessage(), Instant.now(clock)));
@@ -298,6 +378,13 @@ public class NotificationDispatchService {
             });
             recordDispatchMetric(channel, NotificationStatus.FAILED_DLQ);
         }
+    }
+
+    private String resilienceInstanceName(NotificationChannel channel) {
+        return switch (channel) {
+            case EMAIL -> "emailDispatch";
+            case SLACK -> "slackDispatch";
+        };
     }
 
     private void recordDispatchMetric(NotificationChannel channel, NotificationStatus status) {

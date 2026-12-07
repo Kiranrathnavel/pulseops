@@ -1,5 +1,8 @@
 package io.pulseops.common.outbox;
 
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.core.functions.CheckedRunnable;
+import io.github.resilience4j.retry.Retry;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 import io.micrometer.tracing.propagation.Propagator;
@@ -59,6 +62,10 @@ public class OutboxPublisher {
     private final Tracer tracer;
     @Nullable
     private final Propagator propagator;
+    @Nullable
+    private final Retry outboxRetry;
+    @Nullable
+    private final CircuitBreaker outboxCircuitBreaker;
 
     public OutboxPublisher(
             JdbcTemplate jdbcTemplate,
@@ -68,7 +75,7 @@ public class OutboxPublisher {
             int maxRetries,
             long sendTimeoutMs,
             Clock clock) {
-        this(jdbcTemplate, transactionTemplate, kafkaTemplate, batchSize, maxRetries, sendTimeoutMs, clock, null, null);
+        this(jdbcTemplate, transactionTemplate, kafkaTemplate, batchSize, maxRetries, sendTimeoutMs, clock, null, null, null, null);
     }
 
     public OutboxPublisher(
@@ -81,6 +88,21 @@ public class OutboxPublisher {
             Clock clock,
             @Nullable Tracer tracer,
             @Nullable Propagator propagator) {
+        this(jdbcTemplate, transactionTemplate, kafkaTemplate, batchSize, maxRetries, sendTimeoutMs, clock, tracer, propagator, null, null);
+    }
+
+    public OutboxPublisher(
+            JdbcTemplate jdbcTemplate,
+            TransactionTemplate transactionTemplate,
+            KafkaTemplate<String, String> kafkaTemplate,
+            int batchSize,
+            int maxRetries,
+            long sendTimeoutMs,
+            Clock clock,
+            @Nullable Tracer tracer,
+            @Nullable Propagator propagator,
+            @Nullable Retry outboxRetry,
+            @Nullable CircuitBreaker outboxCircuitBreaker) {
         this.jdbcTemplate = jdbcTemplate;
         this.transactionTemplate = transactionTemplate;
         this.kafkaTemplate = kafkaTemplate;
@@ -90,6 +112,8 @@ public class OutboxPublisher {
         this.clock = clock;
         this.tracer = tracer;
         this.propagator = propagator;
+        this.outboxRetry = outboxRetry;
+        this.outboxCircuitBreaker = outboxCircuitBreaker;
     }
 
     @Scheduled(fixedDelayString = "${pulseops.outbox.poll-interval-ms:500}")
@@ -128,8 +152,8 @@ public class OutboxPublisher {
     private void sendWithTraceContext(PendingOutboxRow row) throws Exception {
         String traceparent = row.traceparent();
         if (traceparent == null || traceparent.isBlank()) {
-            kafkaTemplate.send(row.topic(), row.messageKey(), row.payload())
-                    .get(sendTimeoutMs, TimeUnit.MILLISECONDS);
+            executeWithResilience(() -> kafkaTemplate.send(row.topic(), row.messageKey(), row.payload())
+                    .get(sendTimeoutMs, TimeUnit.MILLISECONDS));
             return;
         }
 
@@ -144,7 +168,7 @@ public class OutboxPublisher {
                     .tag("messaging.destination.name", row.topic())
                     .start();
             try (Tracer.SpanInScope ignored = tracer.withSpan(span)) {
-                kafkaTemplate.send(record).get(sendTimeoutMs, TimeUnit.MILLISECONDS);
+                executeWithResilience(() -> kafkaTemplate.send(record).get(sendTimeoutMs, TimeUnit.MILLISECONDS));
             } catch (Exception ex) {
                 span.error(ex);
                 throw ex;
@@ -154,7 +178,24 @@ public class OutboxPublisher {
             return;
         }
 
-        kafkaTemplate.send(record).get(sendTimeoutMs, TimeUnit.MILLISECONDS);
+        executeWithResilience(() -> kafkaTemplate.send(record).get(sendTimeoutMs, TimeUnit.MILLISECONDS));
+    }
+
+    private void executeWithResilience(CheckedRunnable brokerSend) throws Exception {
+        CheckedRunnable guarded = brokerSend;
+        if (outboxCircuitBreaker != null) {
+            guarded = CircuitBreaker.decorateCheckedRunnable(outboxCircuitBreaker, guarded);
+        }
+        if (outboxRetry != null) {
+            guarded = Retry.decorateCheckedRunnable(outboxRetry, guarded);
+        }
+        try {
+            guarded.run();
+        } catch (Exception ex) {
+            throw ex;
+        } catch (Throwable throwable) {
+            throw new IllegalStateException("Unexpected error publishing outbox event to Kafka", throwable);
+        }
     }
 
     private void recordRetryFailure(PendingOutboxRow row, Exception ex, Instant now) {

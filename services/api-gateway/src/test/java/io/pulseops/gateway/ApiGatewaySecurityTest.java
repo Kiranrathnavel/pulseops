@@ -1,7 +1,10 @@
 package io.pulseops.gateway;
 
 import com.sun.net.httpserver.HttpServer;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
@@ -19,6 +22,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.reactive.server.SecurityMockServerConfigurers.mockJwt;
@@ -35,6 +39,8 @@ class ApiGatewaySecurityTest {
 
     private static HttpServer downstreamMock;
     private static int downstreamPort;
+    private static final AtomicBoolean FAIL_API_KEY_VERIFY = new AtomicBoolean(false);
+    private static final AtomicBoolean FAIL_AUDIT_ROUTE = new AtomicBoolean(false);
 
     static {
         try {
@@ -42,6 +48,11 @@ class ApiGatewaySecurityTest {
             downstreamPort = downstreamMock.getAddress().getPort();
 
             downstreamMock.createContext("/internal/v1/api-keys/verify", exchange -> {
+                if (FAIL_API_KEY_VERIFY.get()) {
+                    exchange.sendResponseHeaders(503, -1);
+                    exchange.close();
+                    return;
+                }
                 byte[] bodyBytes = exchange.getRequestBody().readAllBytes();
                 String body = new String(bodyBytes, StandardCharsets.UTF_8);
                 String responseJson = body.contains("valid-key")
@@ -57,6 +68,11 @@ class ApiGatewaySecurityTest {
 
             downstreamMock.createContext("/api/v1/", exchange -> {
                 String path = exchange.getRequestURI().getPath();
+                if (FAIL_AUDIT_ROUTE.get() && path.startsWith("/api/v1/audit")) {
+                    exchange.sendResponseHeaders(503, -1);
+                    exchange.close();
+                    return;
+                }
                 String userId = exchange.getRequestHeaders().getFirst("X-User-Id");
                 String roles = exchange.getRequestHeaders().getFirst("X-Roles");
                 String json = String.format(
@@ -99,6 +115,16 @@ class ApiGatewaySecurityTest {
 
     @Autowired
     private WebTestClient webTestClient;
+
+    @Autowired
+    private CircuitBreakerRegistry circuitBreakerRegistry;
+
+    @AfterEach
+    void resetChaosFlagsAndBreakers() {
+        FAIL_API_KEY_VERIFY.set(false);
+        FAIL_AUDIT_ROUTE.set(false);
+        circuitBreakerRegistry.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
+    }
 
     @Test
     void rejectsUnauthenticatedAndInternalPathsEvenWithSpoofedHeaders() {
@@ -191,5 +217,60 @@ class ApiGatewaySecurityTest {
                 .get().uri("/actuator/env")
                 .exchange()
                 .expectStatus().isForbidden();
+    }
+
+    @Test
+    void opensPerServiceCircuitBreakerReturns503FallbackAndIsolatesOtherRoutes() {
+        FAIL_AUDIT_ROUTE.set(true);
+
+        for (int i = 0; i < 6; i++) {
+            webTestClient.mutateWith(mockJwt()
+                            .jwt(jwt -> jwt.subject("viewer@pulseops.io"))
+                            .authorities(new SimpleGrantedAuthority("ROLE_VIEWER")))
+                    .get().uri("/api/v1/audit/events")
+                    .exchange()
+                    .expectStatus().isEqualTo(503)
+                    .expectHeader().valueEquals("X-PulseOps-Fallback", "true")
+                    .expectBody()
+                    .jsonPath("$.code").isEqualTo("SERVICE_UNAVAILABLE");
+        }
+
+        assertThat(circuitBreakerRegistry.circuitBreaker("auditServiceCb").getState())
+                .isEqualTo(CircuitBreaker.State.OPEN);
+
+        // Verify healthy downstream route continues serving 200 OK
+        webTestClient.mutateWith(mockJwt()
+                        .jwt(jwt -> jwt.subject("operator@pulseops.io"))
+                        .authorities(new SimpleGrantedAuthority("ROLE_OPERATOR")))
+                .get().uri("/api/v1/incidents")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.path").isEqualTo("/api/v1/incidents");
+        assertThat(circuitBreakerRegistry.circuitBreaker("incidentLifecycleCb").getState())
+                .isEqualTo(CircuitBreaker.State.CLOSED);
+
+        webTestClient.get().uri("/actuator/prometheus")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody(String.class)
+                .value(body -> assertThat(body)
+                        .contains("resilience4j_circuitbreaker_state")
+                        .contains("resilience4j_circuitbreaker_calls_seconds_count"));
+    }
+
+    @Test
+    void returns503JsonInsteadOfFalse401WhenApiKeyVerificationIsUnavailable() {
+        FAIL_API_KEY_VERIFY.set(true);
+
+        webTestClient.post().uri("/webhooks/v1/alerts")
+                .header("X-PulseOps-Api-Key", "pk_test.valid-key")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue("{}")
+                .exchange()
+                .expectStatus().isEqualTo(503)
+                .expectHeader().valueEquals("X-PulseOps-Fallback", "true")
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("SERVICE_UNAVAILABLE");
     }
 }

@@ -282,6 +282,82 @@
       ],
       "title": "JVM Heap Utilization",
       "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pulseops-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "max": 1,
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 27 },
+      "id": 10,
+      "targets": [
+        {
+          "expr": "max by (application, name) (resilience4j_circuitbreaker_state{state=\"open\"})",
+          "legendFormat": "{{application}} {{name}} (open=1)",
+          "refId": "A"
+        }
+      ],
+      "title": "Resilience4j Open Circuit Breakers",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pulseops-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 27 },
+      "id": 11,
+      "targets": [
+        {
+          "expr": "min by (application, name) (resilience4j_bulkhead_available_concurrent_calls)",
+          "legendFormat": "bulkhead avail {{name}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (application, name, kind) (rate(resilience4j_timelimiter_calls_total{kind=\"timeout\"}[5m])) * 60",
+          "legendFormat": "timelimiter timeouts {{name}} (/min)",
+          "refId": "B"
+        }
+      ],
+      "title": "Bulkhead Capacity & TimeLimiter Timeouts",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pulseops-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 35 },
+      "id": 12,
+      "targets": [
+        {
+          "expr": "max by (application, topic) (kafka_consumer_fetch_manager_records_lag_max)",
+          "legendFormat": "{{application}} {{topic}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Kafka Consumer Lag (Max Records)",
+      "type": "timeseries"
     }
   ],
   "refresh": "15s",

@@ -87,3 +87,10 @@ logging:
       console: ${LOG_STRUCTURED_FORMAT:}
   pattern:
     correlation: "[${spring.application.name:},%X{traceId:-},%X{spanId:-}] "
+
+resilience4j:
+  timelimiter:
+    instances:
+      ruleEvaluation:
+        timeout-duration: ${RULE_ENGINE_EVAL_TIMEOUT:100ms}
+        cancel-running-future: true

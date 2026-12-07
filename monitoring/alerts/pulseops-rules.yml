@@ -49,3 +49,21 @@ groups:
         annotations:
           summary: "High JVM heap utilization on {{ $labels.application }}"
           description: "JVM heap usage exceeded 85% of max heap for 5 minutes."
+
+      - alert: PulseOpsCircuitBreakerOpen
+        expr: max by (application, name) (resilience4j_circuitbreaker_state{state="open"}) == 1
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Resilience4j circuit breaker {{ $labels.name }} is OPEN on {{ $labels.application }}"
+          description: "Downstream dependency calls tripped circuit breaker {{ $labels.name }} to OPEN state; fallback responses are active."
+
+      - alert: PulseOpsBulkheadSaturated
+        expr: min by (application, name) (resilience4j_bulkhead_available_concurrent_calls) == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bulkhead {{ $labels.name }} saturated on {{ $labels.application }}"
+          description: "No concurrent permits remain on semaphore bulkhead {{ $labels.name }}."

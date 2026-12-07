@@ -2,6 +2,9 @@ package io.pulseops.notification;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.pulseops.common.domain.IncidentPriority;
 import io.pulseops.common.events.EscalationTriggeredEvent;
 import io.pulseops.common.events.EventEnvelope;
@@ -21,6 +24,7 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -35,12 +39,15 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
 
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -55,6 +62,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "pulseops.notification.retry.max-interval-ms=50"
 })
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 @Testcontainers
 class NotificationDispatchIntegrationTest {
 
@@ -81,6 +89,9 @@ class NotificationDispatchIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private CircuitBreakerRegistry circuitBreakerRegistry;
 
     @Test
     void deliversEmailToMailHogAndRoutesExhaustedFailuresToDlq() throws Exception {
@@ -158,6 +169,54 @@ class NotificationDispatchIntegrationTest {
                     .andExpect(jsonPath("$.content[0].attempts").value(3))
                     .andExpect(jsonPath("$.content[0].channel").value("SLACK"))
                     .andExpect(jsonPath("$.content[0].attempt_history.length()").value(3));
+
+            // Stop MailHog SMTP server -> verify emailDispatch trips OPEN while Slack webhook keeps succeeding
+            AtomicInteger slackCalls = new AtomicInteger(0);
+            HttpServer slackMock = HttpServer.create(new InetSocketAddress(0), 0);
+            slackMock.createContext("/slack-hook", exchange -> {
+                slackCalls.incrementAndGet();
+                byte[] ok = "ok".getBytes();
+                exchange.sendResponseHeaders(200, ok.length);
+                try (OutputStream os = exchange.getResponseBody()) {
+                    os.write(ok);
+                }
+            });
+            slackMock.start();
+            try {
+                circuitBreakerRegistry.circuitBreaker("slackDispatch").reset();
+                mailhog.getDockerClient().stopContainerCmd(mailhog.getContainerId()).exec();
+
+                String slackWebhookUrl = "http://127.0.0.1:" + slackMock.getAddress().getPort() + "/slack-hook";
+                for (int i = 1; i <= 2; i++) {
+                    EscalationTriggeredEvent smtpDownIsolation = new EscalationTriggeredEvent(
+                            UUID.randomUUID(), incidentId, "[prometheus] CheckoutDown",
+                            IncidentPriority.P1, 2, IncidentStatus.ESCALATED, UUID.randomUUID(),
+                            UUID.randomUUID(), "oncall-smtp-down@pulseops.local", slackWebhookUrl,
+                            Instant.now()
+                    );
+                    producer.send(new ProducerRecord<>(KafkaTopics.ESCALATION_TRIGGERED, incidentId.toString(),
+                            objectMapper.writeValueAsString(EventEnvelope.of(
+                                    "esc-iso-" + i, EscalationTriggeredEvent.EVENT_TYPE, Instant.now(),
+                                    Instant.now(), UUID.randomUUID().toString(), smtpDownIsolation)))).get();
+                }
+
+                Awaitility.await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                    assertThat(circuitBreakerRegistry.circuitBreaker("emailDispatch").getState())
+                            .isEqualTo(CircuitBreaker.State.OPEN);
+                    assertThat(circuitBreakerRegistry.circuitBreaker("slackDispatch").getState())
+                            .isEqualTo(CircuitBreaker.State.CLOSED);
+                    assertThat(slackCalls.get()).isEqualTo(2);
+                });
+
+                MvcResult promRes = mockMvc.perform(get("/actuator/prometheus"))
+                        .andExpect(status().isOk())
+                        .andReturn();
+                assertThat(promRes.getResponse().getContentAsString())
+                        .contains("resilience4j_circuitbreaker_state")
+                        .contains("resilience4j_bulkhead_available_concurrent_calls");
+            } finally {
+                slackMock.stop(0);
+            }
         }
     }
 }

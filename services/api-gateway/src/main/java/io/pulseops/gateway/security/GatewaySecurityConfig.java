@@ -4,7 +4,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.pulseops.common.api.ApiErrorResponse;
 import io.pulseops.common.security.GatewaySecurityHeaders;
+import io.pulseops.gateway.api.GatewayFallbackController;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cloud.client.circuitbreaker.ReactiveCircuitBreakerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -23,10 +26,8 @@ import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
-import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 
 @Configuration
 @EnableWebFluxSecurity
@@ -52,15 +53,21 @@ public class GatewaySecurityConfig {
     public SecurityWebFilterChain gatewaySecurityWebFilterChain(
             ServerHttpSecurity http,
             KeycloakReactiveJwtConverter jwtConverter,
-            WebClient.Builder loadBalancedWebClientBuilder) {
-        ApiKeyWebFilter apiKeyWebFilter = new ApiKeyWebFilter(loadBalancedWebClientBuilder, apiKeyVerifyUrl);
+            WebClient.Builder loadBalancedWebClientBuilder,
+            ObjectProvider<ReactiveCircuitBreakerFactory<?, ?>> circuitBreakerFactoryProvider) {
+        ApiKeyWebFilter apiKeyWebFilter = new ApiKeyWebFilter(
+                loadBalancedWebClientBuilder,
+                apiKeyVerifyUrl,
+                circuitBreakerFactoryProvider.getIfAvailable(),
+                objectMapper
+        );
         return http
                 .csrf(ServerHttpSecurity.CsrfSpec::disable)
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .authorizeExchange(exchanges -> exchanges
                         .pathMatchers("/actuator/health", "/actuator/health/**", "/actuator/info", "/actuator/prometheus").permitAll()
                         .pathMatchers("/internal/**").denyAll()
-                        .pathMatchers("/api/v1/**", "/webhooks/v1/**").authenticated()
+                        .pathMatchers("/api/v1/**", "/webhooks/v1/**", "/fallback/**").authenticated()
                         .anyExchange().denyAll()
                 )
                 .exceptionHandling(ex -> ex
@@ -127,15 +134,7 @@ public class GatewaySecurityConfig {
             String path) {
         response.setStatusCode(status);
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
-        ApiErrorResponse payload = new ApiErrorResponse(
-                Instant.now(),
-                status.value(),
-                status.getReasonPhrase(),
-                code,
-                message,
-                path,
-                Map.of()
-        );
+        ApiErrorResponse payload = GatewayFallbackController.buildError(status, code, message, path);
         try {
             byte[] bytes = objectMapper.writeValueAsBytes(payload);
             DataBuffer buffer = response.bufferFactory().wrap(bytes);
