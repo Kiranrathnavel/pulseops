@@ -1,26 +1,34 @@
 package io.pulseops.common.outbox;
 
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.header.internals.RecordHeader;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Polls pending outbox_events rows and delivers them reliably to Kafka.
+ * Polls pending outbox_events rows and delivers them reliably to Kafka while preserving trace context.
  */
 @Slf4j
 public class OutboxPublisher {
 
     private static final String SELECT_PENDING_SQL = """
-            SELECT id, topic, message_key, payload, retry_count
+            SELECT id, topic, message_key, payload, retry_count, traceparent
             FROM outbox_events
             WHERE status = 'PENDING'
             ORDER BY created_at ASC
@@ -47,6 +55,10 @@ public class OutboxPublisher {
     private final int maxRetries;
     private final long sendTimeoutMs;
     private final Clock clock;
+    @Nullable
+    private final Tracer tracer;
+    @Nullable
+    private final Propagator propagator;
 
     public OutboxPublisher(
             JdbcTemplate jdbcTemplate,
@@ -56,6 +68,19 @@ public class OutboxPublisher {
             int maxRetries,
             long sendTimeoutMs,
             Clock clock) {
+        this(jdbcTemplate, transactionTemplate, kafkaTemplate, batchSize, maxRetries, sendTimeoutMs, clock, null, null);
+    }
+
+    public OutboxPublisher(
+            JdbcTemplate jdbcTemplate,
+            TransactionTemplate transactionTemplate,
+            KafkaTemplate<String, String> kafkaTemplate,
+            int batchSize,
+            int maxRetries,
+            long sendTimeoutMs,
+            Clock clock,
+            @Nullable Tracer tracer,
+            @Nullable Propagator propagator) {
         this.jdbcTemplate = jdbcTemplate;
         this.transactionTemplate = transactionTemplate;
         this.kafkaTemplate = kafkaTemplate;
@@ -63,6 +88,8 @@ public class OutboxPublisher {
         this.maxRetries = Math.max(1, maxRetries);
         this.sendTimeoutMs = Math.max(500L, sendTimeoutMs);
         this.clock = clock;
+        this.tracer = tracer;
+        this.propagator = propagator;
     }
 
     @Scheduled(fixedDelayString = "${pulseops.outbox.poll-interval-ms:500}")
@@ -75,7 +102,8 @@ public class OutboxPublisher {
                             rs.getString("topic"),
                             rs.getString("message_key"),
                             rs.getString("payload"),
-                            rs.getInt("retry_count")
+                            rs.getInt("retry_count"),
+                            rs.getString("traceparent")
                     ),
                     batchSize
             );
@@ -83,8 +111,7 @@ public class OutboxPublisher {
             for (PendingOutboxRow row : rows) {
                 Instant now = Instant.now(clock);
                 try {
-                    kafkaTemplate.send(row.topic(), row.messageKey(), row.payload())
-                            .get(sendTimeoutMs, TimeUnit.MILLISECONDS);
+                    sendWithTraceContext(row);
                     jdbcTemplate.update(MARK_PUBLISHED_SQL, Timestamp.from(now), row.id());
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
@@ -96,6 +123,38 @@ public class OutboxPublisher {
                 }
             }
         });
+    }
+
+    private void sendWithTraceContext(PendingOutboxRow row) throws Exception {
+        String traceparent = row.traceparent();
+        if (traceparent == null || traceparent.isBlank()) {
+            kafkaTemplate.send(row.topic(), row.messageKey(), row.payload())
+                    .get(sendTimeoutMs, TimeUnit.MILLISECONDS);
+            return;
+        }
+
+        ProducerRecord<String, String> record = new ProducerRecord<>(row.topic(), row.messageKey(), row.payload());
+        record.headers().add(new RecordHeader("traceparent", traceparent.getBytes(StandardCharsets.UTF_8)));
+
+        if (tracer != null && propagator != null) {
+            Map<String, String> carrier = Map.of("traceparent", traceparent);
+            Span span = propagator.extract(carrier, Map::get)
+                    .name("outbox.publish")
+                    .kind(Span.Kind.PRODUCER)
+                    .tag("messaging.destination.name", row.topic())
+                    .start();
+            try (Tracer.SpanInScope ignored = tracer.withSpan(span)) {
+                kafkaTemplate.send(record).get(sendTimeoutMs, TimeUnit.MILLISECONDS);
+            } catch (Exception ex) {
+                span.error(ex);
+                throw ex;
+            } finally {
+                span.end();
+            }
+            return;
+        }
+
+        kafkaTemplate.send(record).get(sendTimeoutMs, TimeUnit.MILLISECONDS);
     }
 
     private void recordRetryFailure(PendingOutboxRow row, Exception ex, Instant now) {
@@ -123,7 +182,11 @@ public class OutboxPublisher {
             String topic,
             String messageKey,
             String payload,
-            int retryCount
+            int retryCount,
+            String traceparent
     ) {
+        public PendingOutboxRow(UUID id, String topic, String messageKey, String payload, int retryCount) {
+            this(id, topic, messageKey, payload, retryCount, null);
+        }
     }
 }

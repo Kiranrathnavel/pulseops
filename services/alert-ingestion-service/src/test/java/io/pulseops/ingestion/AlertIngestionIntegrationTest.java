@@ -8,10 +8,12 @@ import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -28,6 +30,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +38,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -46,6 +50,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "pulseops.outbox.send-timeout-ms=1500"
 })
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 @Testcontainers
 class AlertIngestionIntegrationTest {
 
@@ -148,11 +153,26 @@ class AlertIngestionIntegrationTest {
             ConsumerRecord<String, String> record = delivered.get(0);
             assertThat(record.key()).isEqualTo(expectedFingerprint);
 
+            Header traceparentHeader = record.headers().lastHeader("traceparent");
+            assertThat(traceparentHeader).isNotNull();
+            String traceparent = new String(traceparentHeader.value(), StandardCharsets.UTF_8);
+            assertThat(traceparent).matches("00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]");
+
             JsonNode envelope = objectMapper.readTree(record.value());
             assertThat(envelope.get("schema_version").asText()).isEqualTo("1.0");
             assertThat(envelope.get("event_type").asText()).isEqualTo("AlertReceivedEvent");
+            assertThat(traceparent.substring(3, 35)).isEqualTo(envelope.get("trace_id").asText());
             assertThat(envelope.get("payload").get("event_id").asText()).isEqualTo("evt-kafka-001");
             assertThat(envelope.get("payload").get("alert_name").asText()).isEqualTo("DiskFull");
+
+            MvcResult promResult = mockMvc.perform(get("/actuator/prometheus"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            assertThat(promResult.getResponse().getContentAsString())
+                    .contains("pulseops_alerts_ingested_total")
+                    .contains("application=\"alert-ingestion-service\"")
+                    .contains("source=\"prometheus\"")
+                    .contains("severity=\"CRITICAL\"");
 
             // Pause Kafka broker to simulate outage, post 5 alerts, then unpause and verify all 5 deliver
             boolean paused = false;

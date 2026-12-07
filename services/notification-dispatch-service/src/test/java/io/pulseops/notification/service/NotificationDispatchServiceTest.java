@@ -1,5 +1,6 @@
 package io.pulseops.notification.service;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.pulseops.common.domain.IncidentPriority;
 import io.pulseops.common.domain.IncidentStatus;
 import io.pulseops.common.events.IncidentCreatedEvent;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -57,11 +59,13 @@ class NotificationDispatchServiceTest {
     @Mock
     private TransactionTemplate transactionTemplate;
 
+    private SimpleMeterRegistry meterRegistry;
     private NotificationDispatchService service;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
+        meterRegistry = new SimpleMeterRegistry();
         when(emailSender.channel()).thenReturn(NotificationChannel.EMAIL);
         doAnswer(inv -> {
             Consumer<TransactionStatus> cb = inv.getArgument(0);
@@ -83,6 +87,7 @@ class NotificationDispatchServiceTest {
                 transactionTemplate,
                 "oncall@pulseops.local",
                 "",
+                meterRegistry,
                 Clock.fixed(Instant.parse("2026-11-28T12:00:00Z"), ZoneOffset.UTC)
         );
     }
@@ -107,6 +112,11 @@ class NotificationDispatchServiceTest {
         verify(attemptRepository, times(3)).save(any());
         verify(outboxEventWriter).enqueue(any(), any(), any(), eq(KafkaTopics.NOTIFICATION_FAILED_DLQ), anyString(), any());
         verify(outboxEventWriter, never()).enqueue(any(), any(), any(), eq(KafkaTopics.NOTIFICATION_DISPATCHED), anyString(), any());
+        assertThat(meterRegistry.get("pulseops.notifications.dispatched.total")
+                .tag("channel", "EMAIL")
+                .tag("status", "FAILED_DLQ")
+                .counter()
+                .count()).isEqualTo(1.0);
     }
 
     @Test
@@ -130,5 +140,10 @@ class NotificationDispatchServiceTest {
         verify(emailSender, times(2)).send(eq("oncall@pulseops.local"), anyString(), anyString());
         verify(attemptRepository, times(2)).save(any());
         verify(outboxEventWriter).enqueue(any(), any(), any(), eq(KafkaTopics.NOTIFICATION_DISPATCHED), anyString(), any());
+        assertThat(meterRegistry.get("pulseops.notifications.dispatched.total")
+                .tag("channel", "EMAIL")
+                .tag("status", "SENT")
+                .counter()
+                .count()).isEqualTo(1.0);
     }
 }

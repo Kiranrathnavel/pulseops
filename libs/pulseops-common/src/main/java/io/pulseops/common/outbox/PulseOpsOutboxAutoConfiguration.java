@@ -1,6 +1,9 @@
 package io.pulseops.common.outbox;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -25,6 +28,8 @@ import java.time.Clock;
         "org.springframework.boot.autoconfigure.transaction.TransactionAutoConfiguration",
         "org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration",
         "org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration",
+        "org.springframework.boot.actuate.autoconfigure.tracing.MicrometerTracingAutoConfiguration",
+        "org.springframework.boot.actuate.autoconfigure.tracing.OpenTelemetryAutoConfiguration",
         "io.pulseops.common.kafka.PulseOpsKafkaAutoConfiguration"
 })
 @ConditionalOnClass({JdbcTemplate.class, KafkaTemplate.class, ObjectMapper.class})
@@ -34,8 +39,17 @@ public class PulseOpsOutboxAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    public OutboxEventWriter outboxEventWriter(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
-        return new OutboxEventWriter(jdbcTemplate, objectMapper);
+    public OutboxEventWriter outboxEventWriter(
+            JdbcTemplate jdbcTemplate,
+            ObjectMapper objectMapper,
+            ObjectProvider<Tracer> tracerProvider,
+            ObjectProvider<Propagator> propagatorProvider) {
+        return new OutboxEventWriter(
+                jdbcTemplate,
+                objectMapper,
+                tracerProvider.getIfAvailable(),
+                propagatorProvider.getIfAvailable()
+        );
     }
 
     @Bean
@@ -47,7 +61,9 @@ public class PulseOpsOutboxAutoConfiguration {
             @Qualifier("outboxStringKafkaTemplate") KafkaTemplate<String, String> outboxKafkaTemplate,
             @Value("${pulseops.outbox.batch-size:100}") int batchSize,
             @Value("${pulseops.outbox.max-retries:20}") int maxRetries,
-            @Value("${pulseops.outbox.send-timeout-ms:3000}") long sendTimeoutMs) {
+            @Value("${pulseops.outbox.send-timeout-ms:3000}") long sendTimeoutMs,
+            ObjectProvider<Tracer> tracerProvider,
+            ObjectProvider<Propagator> propagatorProvider) {
         return new OutboxPublisher(
                 jdbcTemplate,
                 transactionTemplate,
@@ -55,7 +71,9 @@ public class PulseOpsOutboxAutoConfiguration {
                 batchSize,
                 maxRetries,
                 sendTimeoutMs,
-                Clock.systemUTC()
+                Clock.systemUTC(),
+                tracerProvider.getIfAvailable(),
+                propagatorProvider.getIfAvailable()
         );
     }
 

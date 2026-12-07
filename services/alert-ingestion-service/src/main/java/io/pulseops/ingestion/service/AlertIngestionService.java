@@ -1,5 +1,8 @@
 package io.pulseops.ingestion.service;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.pulseops.common.events.AlertReceivedEvent;
 import io.pulseops.common.events.EventEnvelope;
 import io.pulseops.common.events.KafkaTopics;
@@ -11,24 +14,54 @@ import io.pulseops.ingestion.api.dto.AlertIngestRequest;
 import io.pulseops.ingestion.api.dto.AlertIngestResponse;
 import io.pulseops.ingestion.domain.AlertEntity;
 import io.pulseops.ingestion.repository.AlertRepository;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 public class AlertIngestionService {
 
     private final AlertRepository alertRepository;
     private final FingerprintService fingerprintService;
     private final OutboxEventWriter outboxEventWriter;
-    private final Clock clock = Clock.systemUTC();
+    private final MeterRegistry meterRegistry;
+    private final Clock clock;
+
+    @Autowired
+    public AlertIngestionService(
+            AlertRepository alertRepository,
+            FingerprintService fingerprintService,
+            OutboxEventWriter outboxEventWriter,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        this(
+                alertRepository,
+                fingerprintService,
+                outboxEventWriter,
+                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new),
+                Clock.systemUTC()
+        );
+    }
+
+    AlertIngestionService(
+            AlertRepository alertRepository,
+            FingerprintService fingerprintService,
+            OutboxEventWriter outboxEventWriter,
+            MeterRegistry meterRegistry,
+            Clock clock) {
+        this.alertRepository = alertRepository;
+        this.fingerprintService = fingerprintService;
+        this.outboxEventWriter = outboxEventWriter;
+        this.meterRegistry = meterRegistry;
+        this.clock = clock;
+    }
 
     @Transactional
     public AlertIngestResponse ingest(AlertIngestRequest request) {
@@ -77,7 +110,7 @@ public class AlertIngestionService {
                 AlertReceivedEvent.EVENT_TYPE,
                 request.occurredAt(),
                 now,
-                UUID.randomUUID().toString(),
+                outboxEventWriter.currentTraceIdOrFallback(UUID.randomUUID().toString()),
                 eventPayload
         );
 
@@ -89,6 +122,13 @@ public class AlertIngestionService {
                 fingerprint,
                 envelope
         );
+
+        Counter.builder("pulseops.alerts.ingested.total")
+                .description("Total alerts accepted by alert-ingestion-service")
+                .tag("source", source.toLowerCase(Locale.ROOT))
+                .tag("severity", request.severity().name())
+                .register(meterRegistry)
+                .increment();
 
         return new AlertIngestResponse(
                 alert.getId(),

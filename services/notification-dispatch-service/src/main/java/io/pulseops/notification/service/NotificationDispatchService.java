@@ -15,9 +15,13 @@ import io.pulseops.notification.domain.NotificationAttemptEntity;
 import io.pulseops.notification.domain.NotificationChannel;
 import io.pulseops.notification.domain.NotificationEntity;
 import io.pulseops.notification.domain.NotificationStatus;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.pulseops.notification.repository.NotificationAttemptRepository;
 import io.pulseops.notification.repository.NotificationRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -48,6 +52,7 @@ public class NotificationDispatchService {
     private final TransactionTemplate transactionTemplate;
     private final String defaultEmailRecipient;
     private final String defaultSlackWebhookUrl;
+    private final MeterRegistry meterRegistry;
     private final Clock clock;
 
     @Autowired
@@ -59,7 +64,8 @@ public class NotificationDispatchService {
             OutboxEventWriter outboxEventWriter,
             TransactionTemplate transactionTemplate,
             @Value("${pulseops.notification.default-email-recipient:oncall@pulseops.local}") String defaultEmailRecipient,
-            @Value("${pulseops.notification.default-slack-webhook-url:}") String defaultSlackWebhookUrl) {
+            @Value("${pulseops.notification.default-slack-webhook-url:}") String defaultSlackWebhookUrl,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this(
                 notificationRepository,
                 attemptRepository,
@@ -69,6 +75,7 @@ public class NotificationDispatchService {
                 transactionTemplate,
                 defaultEmailRecipient,
                 defaultSlackWebhookUrl,
+                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new),
                 Clock.systemUTC()
         );
     }
@@ -83,6 +90,31 @@ public class NotificationDispatchService {
             String defaultEmailRecipient,
             String defaultSlackWebhookUrl,
             Clock clock) {
+        this(
+                notificationRepository,
+                attemptRepository,
+                senderList,
+                retryTemplate,
+                outboxEventWriter,
+                transactionTemplate,
+                defaultEmailRecipient,
+                defaultSlackWebhookUrl,
+                new SimpleMeterRegistry(),
+                clock
+        );
+    }
+
+    NotificationDispatchService(
+            NotificationRepository notificationRepository,
+            NotificationAttemptRepository attemptRepository,
+            List<NotificationChannelSender> senderList,
+            RetryTemplate retryTemplate,
+            OutboxEventWriter outboxEventWriter,
+            TransactionTemplate transactionTemplate,
+            String defaultEmailRecipient,
+            String defaultSlackWebhookUrl,
+            MeterRegistry meterRegistry,
+            Clock clock) {
         this.notificationRepository = notificationRepository;
         this.attemptRepository = attemptRepository;
         this.senders = new EnumMap<>(NotificationChannel.class);
@@ -94,6 +126,7 @@ public class NotificationDispatchService {
         this.transactionTemplate = transactionTemplate;
         this.defaultEmailRecipient = defaultEmailRecipient;
         this.defaultSlackWebhookUrl = defaultSlackWebhookUrl;
+        this.meterRegistry = meterRegistry;
         this.clock = clock;
     }
 
@@ -219,11 +252,12 @@ public class NotificationDispatchService {
                                 NotificationDispatchedEvent.EVENT_TYPE,
                                 sentAt,
                                 sentAt,
-                                traceId != null ? traceId : UUID.randomUUID().toString(),
+                                traceId != null ? traceId : outboxEventWriter.currentTraceIdOrFallback(UUID.randomUUID().toString()),
                                 dispatched
                         )
                 );
             });
+            recordDispatchMetric(channel, NotificationStatus.SENT);
         } catch (Exception finalEx) {
             Instant failedAt = Instant.now(clock);
             String errorMsg = finalEx.getMessage() == null ? finalEx.getClass().getSimpleName() : finalEx.getMessage();
@@ -256,12 +290,22 @@ public class NotificationDispatchService {
                                 NotificationFailedDlqEvent.EVENT_TYPE,
                                 failedAt,
                                 failedAt,
-                                traceId != null ? traceId : UUID.randomUUID().toString(),
+                                traceId != null ? traceId : outboxEventWriter.currentTraceIdOrFallback(UUID.randomUUID().toString()),
                                 dlqEvent
                         )
                 );
             });
+            recordDispatchMetric(channel, NotificationStatus.FAILED_DLQ);
         }
+    }
+
+    private void recordDispatchMetric(NotificationChannel channel, NotificationStatus status) {
+        Counter.builder("pulseops.notifications.dispatched.total")
+                .description("Total notification dispatches by channel and status")
+                .tag("channel", channel.name())
+                .tag("status", status.name())
+                .register(meterRegistry)
+                .increment();
     }
 
     @Transactional(readOnly = true)

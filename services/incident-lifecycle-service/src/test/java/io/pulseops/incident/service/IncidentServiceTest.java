@@ -1,5 +1,6 @@
 package io.pulseops.incident.service;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.pulseops.common.domain.AlertSeverity;
 import io.pulseops.common.domain.IncidentPriority;
 import io.pulseops.common.domain.IncidentStatus;
@@ -59,11 +60,13 @@ class IncidentServiceTest {
     @Mock
     private OutboxEventWriter outboxEventWriter;
 
+    private SimpleMeterRegistry meterRegistry;
     private IncidentService incidentService;
     private final Instant fixedNow = Instant.parse("2026-11-28T12:00:00Z");
 
     @BeforeEach
     void setUp() {
+        meterRegistry = new SimpleMeterRegistry();
         lenient().when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
         incidentService = new IncidentService(
                 incidentRepository,
@@ -72,6 +75,7 @@ class IncidentServiceTest {
                 stringRedisTemplate,
                 outboxEventWriter,
                 300,
+                meterRegistry,
                 Clock.fixed(fixedNow, ZoneOffset.UTC)
         );
     }
@@ -96,6 +100,36 @@ class IncidentServiceTest {
         verify(incidentRepository, never()).save(any());
         verify(outboxEventWriter, never()).enqueue(anyString(), anyString(), anyString(), eq(KafkaTopics.INCIDENT_CREATED), anyString(), any());
         verify(processedEventRepository).save(any());
+        assertThat(meterRegistry.get("pulseops.alerts.deduplicated.total")
+                .tag("source", "prometheus")
+                .counter()
+                .count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void opensNewIncidentOnUniqueAlertAndRecordsCreatedCounter() {
+        String fingerprint = "b".repeat(64);
+        long bucket = fixedNow.getEpochSecond() / 300;
+        String expectedKey = "dedup:" + fingerprint + ":" + bucket;
+
+        when(processedEventRepository.existsById("evt-open-1")).thenReturn(false);
+        when(valueOperations.setIfAbsent(expectedKey, "1", Duration.ofSeconds(300))).thenReturn(true);
+        when(incidentRepository.save(any(IncidentEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        AlertEvaluatedEvent evaluated = new AlertEvaluatedEvent(
+                UUID.randomUUID(), "evt-open-1", fixedNow, fixedNow,
+                "prometheus", "DiskFull", AlertSeverity.CRITICAL, fingerprint,
+                Map.of(), UUID.randomUUID(), "crit-rule", IncidentPriority.P1, 300, null
+        );
+
+        incidentService.createIncidentFromEvaluatedAlert("evt-open-1", "trace-open-1", evaluated);
+
+        verify(incidentRepository).save(any(IncidentEntity.class));
+        verify(outboxEventWriter).enqueue(anyString(), anyString(), anyString(), eq(KafkaTopics.INCIDENT_CREATED), anyString(), any());
+        assertThat(meterRegistry.get("pulseops.incidents.created.total")
+                .tag("priority", "P1")
+                .counter()
+                .count()).isEqualTo(1.0);
     }
 
     @Test

@@ -1,3 +1,4 @@
 io.pulseops.common.config.PulseOpsCommonAutoConfiguration
 io.pulseops.common.kafka.PulseOpsKafkaAutoConfiguration
+io.pulseops.common.observability.PulseOpsObservabilityAutoConfiguration
 io.pulseops.common.outbox.PulseOpsOutboxAutoConfiguration

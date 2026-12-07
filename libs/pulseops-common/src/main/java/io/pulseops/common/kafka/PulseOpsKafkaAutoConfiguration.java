@@ -38,15 +38,20 @@ public class PulseOpsKafkaAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(name = "kafkaTemplate")
-    public KafkaTemplate<String, Object> kafkaTemplate(ProducerFactory<String, Object> producerFactory) {
-        return new KafkaTemplate<>(producerFactory);
+    public KafkaTemplate<String, Object> kafkaTemplate(
+            ProducerFactory<String, Object> producerFactory,
+            @Value("${spring.kafka.template.observation-enabled:true}") boolean observationEnabled) {
+        KafkaTemplate<String, Object> template = new KafkaTemplate<>(producerFactory);
+        template.setObservationEnabled(observationEnabled);
+        return template;
     }
 
     @Bean
     @ConditionalOnMissingBean(name = "outboxStringKafkaTemplate")
     public KafkaTemplate<String, String> outboxStringKafkaTemplate(
             @Value("${spring.kafka.bootstrap-servers:localhost:9092}") String bootstrapServers,
-            @Value("${pulseops.outbox.kafka-timeout-ms:2000}") int kafkaTimeoutMs) {
+            @Value("${pulseops.outbox.kafka-timeout-ms:2000}") int kafkaTimeoutMs,
+            @Value("${spring.kafka.template.observation-enabled:true}") boolean observationEnabled) {
         int safeTimeout = Math.max(500, kafkaTimeoutMs);
         Map<String, Object> props = new HashMap<>();
         props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
@@ -58,7 +63,9 @@ public class PulseOpsKafkaAutoConfiguration {
 
         ProducerFactory<String, String> factory =
                 new DefaultKafkaProducerFactory<>(props, new StringSerializer(), new StringSerializer());
-        return new KafkaTemplate<>(factory);
+        KafkaTemplate<String, String> template = new KafkaTemplate<>(factory);
+        template.setObservationEnabled(observationEnabled);
+        return template;
     }
 
     @Bean

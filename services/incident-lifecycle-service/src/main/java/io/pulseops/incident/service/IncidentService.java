@@ -21,8 +21,12 @@ import io.pulseops.incident.domain.ProcessedEventEntity;
 import io.pulseops.incident.repository.IncidentAnnotationRepository;
 import io.pulseops.incident.repository.IncidentRepository;
 import io.pulseops.incident.repository.ProcessedEventRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.persistence.criteria.Predicate;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
@@ -37,6 +41,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 @Service
@@ -49,6 +54,7 @@ public class IncidentService {
     private final StringRedisTemplate stringRedisTemplate;
     private final OutboxEventWriter outboxEventWriter;
     private final int defaultDedupWindowSeconds;
+    private final MeterRegistry meterRegistry;
     private final Clock clock;
 
     @Autowired
@@ -58,7 +64,8 @@ public class IncidentService {
             ProcessedEventRepository processedEventRepository,
             StringRedisTemplate stringRedisTemplate,
             OutboxEventWriter outboxEventWriter,
-            @Value("${pulseops.dedup.default-window-seconds:300}") int defaultDedupWindowSeconds) {
+            @Value("${pulseops.dedup.default-window-seconds:300}") int defaultDedupWindowSeconds,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this(
                 incidentRepository,
                 annotationRepository,
@@ -66,6 +73,7 @@ public class IncidentService {
                 stringRedisTemplate,
                 outboxEventWriter,
                 defaultDedupWindowSeconds,
+                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new),
                 Clock.systemUTC()
         );
     }
@@ -78,12 +86,34 @@ public class IncidentService {
             OutboxEventWriter outboxEventWriter,
             int defaultDedupWindowSeconds,
             Clock clock) {
+        this(
+                incidentRepository,
+                annotationRepository,
+                processedEventRepository,
+                stringRedisTemplate,
+                outboxEventWriter,
+                defaultDedupWindowSeconds,
+                new SimpleMeterRegistry(),
+                clock
+        );
+    }
+
+    IncidentService(
+            IncidentRepository incidentRepository,
+            IncidentAnnotationRepository annotationRepository,
+            ProcessedEventRepository processedEventRepository,
+            StringRedisTemplate stringRedisTemplate,
+            OutboxEventWriter outboxEventWriter,
+            int defaultDedupWindowSeconds,
+            MeterRegistry meterRegistry,
+            Clock clock) {
         this.incidentRepository = incidentRepository;
         this.annotationRepository = annotationRepository;
         this.processedEventRepository = processedEventRepository;
         this.stringRedisTemplate = stringRedisTemplate;
         this.outboxEventWriter = outboxEventWriter;
         this.defaultDedupWindowSeconds = Math.max(defaultDedupWindowSeconds, 1);
+        this.meterRegistry = meterRegistry;
         this.clock = clock;
     }
 
@@ -106,6 +136,12 @@ public class IncidentService {
         if (Boolean.FALSE.equals(acquired)) {
             log.info("Suppressed duplicate alert storm for fingerprint={} dedup_key={}",
                     event.alertFingerprint(), dedupKey);
+            String sourceTag = event.source() != null ? event.source().trim().toLowerCase(Locale.ROOT) : "unknown";
+            Counter.builder("pulseops.alerts.deduplicated.total")
+                    .description("Alerts suppressed by Redis storm deduplication")
+                    .tag("source", sourceTag.isEmpty() ? "unknown" : sourceTag)
+                    .register(meterRegistry)
+                    .increment();
             processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ALERT_EVALUATED, now));
             return;
         }
@@ -123,6 +159,12 @@ public class IncidentService {
                 now
         );
         incidentRepository.save(incident);
+
+        Counter.builder("pulseops.incidents.created.total")
+                .description("Total unique incidents created by priority")
+                .tag("priority", priority.name())
+                .register(meterRegistry)
+                .increment();
 
         IncidentCreatedEvent createdEvent = new IncidentCreatedEvent(
                 incident.getId(),

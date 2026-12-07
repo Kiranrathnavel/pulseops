@@ -17,8 +17,12 @@ import io.pulseops.escalation.domain.ProcessedEventEntity;
 import io.pulseops.escalation.repository.EscalationJobRepository;
 import io.pulseops.escalation.repository.EscalationPolicyRepository;
 import io.pulseops.escalation.repository.OncallUserRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.pulseops.escalation.repository.ProcessedEventRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -45,6 +49,7 @@ public class EscalationJobService {
     private final ProcessedEventRepository processedEventRepository;
     private final OutboxEventWriter outboxEventWriter;
     private final int leaseSeconds;
+    private final MeterRegistry meterRegistry;
     private final Clock clock;
 
     @Autowired
@@ -54,7 +59,8 @@ public class EscalationJobService {
             OncallUserRepository userRepository,
             ProcessedEventRepository processedEventRepository,
             OutboxEventWriter outboxEventWriter,
-            @Value("${pulseops.escalation.lease-seconds:30}") int leaseSeconds) {
+            @Value("${pulseops.escalation.lease-seconds:30}") int leaseSeconds,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this(
                 jobRepository,
                 policyRepository,
@@ -62,6 +68,7 @@ public class EscalationJobService {
                 processedEventRepository,
                 outboxEventWriter,
                 leaseSeconds,
+                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new),
                 Clock.systemUTC()
         );
     }
@@ -74,12 +81,34 @@ public class EscalationJobService {
             OutboxEventWriter outboxEventWriter,
             int leaseSeconds,
             Clock clock) {
+        this(
+                jobRepository,
+                policyRepository,
+                userRepository,
+                processedEventRepository,
+                outboxEventWriter,
+                leaseSeconds,
+                new SimpleMeterRegistry(),
+                clock
+        );
+    }
+
+    EscalationJobService(
+            EscalationJobRepository jobRepository,
+            EscalationPolicyRepository policyRepository,
+            OncallUserRepository userRepository,
+            ProcessedEventRepository processedEventRepository,
+            OutboxEventWriter outboxEventWriter,
+            int leaseSeconds,
+            MeterRegistry meterRegistry,
+            Clock clock) {
         this.jobRepository = jobRepository;
         this.policyRepository = policyRepository;
         this.userRepository = userRepository;
         this.processedEventRepository = processedEventRepository;
         this.outboxEventWriter = outboxEventWriter;
         this.leaseSeconds = Math.max(leaseSeconds, 1);
+        this.meterRegistry = meterRegistry;
         this.clock = clock;
     }
 
@@ -223,10 +252,15 @@ public class EscalationJobService {
                         EscalationTriggeredEvent.EVENT_TYPE,
                         now,
                         now,
-                        UUID.randomUUID().toString(),
+                        outboxEventWriter.currentTraceIdOrFallback(UUID.randomUUID().toString()),
                         triggeredEvent
                 )
         );
+        Counter.builder("pulseops.escalation.triggered.total")
+                .description("Total escalation triggers fired by tier")
+                .tag("tier", String.valueOf(currentTier))
+                .register(meterRegistry)
+                .increment();
 
         if (currentTier == 2 && policy.getTier3UserId() != null) {
             job.advanceToTier3(now.plusSeconds(policy.getTier2WaitSeconds()), now);

@@ -4,6 +4,8 @@ server:
 spring:
   application:
     name: api-gateway
+  reactor:
+    context-propagation: auto
   jackson:
     property-naming-strategy: SNAKE_CASE
     serialization:
@@ -70,9 +72,39 @@ pulseops:
 
 management:
   endpoints:
+    access:
+      default: none
     web:
       exposure:
-        include: health,info,gateway
+        include: health,info,prometheus,gateway
   endpoint:
     health:
+      access: read-only
       show-details: when_authorized
+      probes:
+        enabled: true
+    info:
+      access: read-only
+    prometheus:
+      access: read-only
+    gateway:
+      access: read-only
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+  tracing:
+    sampling:
+      probability: ${OTEL_TRACING_SAMPLING_PROBABILITY:1.0}
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+      export:
+        enabled: ${OTEL_TRACING_EXPORT_ENABLED:false}
+
+logging:
+  structured:
+    format:
+      console: ${LOG_STRUCTURED_FORMAT:}
+  pattern:
+    correlation: "[${spring.application.name:},%X{traceId:-},%X{spanId:-}] "

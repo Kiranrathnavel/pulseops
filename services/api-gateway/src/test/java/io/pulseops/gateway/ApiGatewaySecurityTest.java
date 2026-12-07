@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.reactive.AutoConfigureWebTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
@@ -19,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.reactive.server.SecurityMockServerConfigurers.mockJwt;
 
 @SpringBootTest(
@@ -28,6 +30,7 @@ import static org.springframework.security.test.web.reactive.server.SecurityMock
         }
 )
 @AutoConfigureWebTestClient
+@AutoConfigureObservability
 class ApiGatewaySecurityTest {
 
     private static HttpServer downstreamMock;
@@ -168,5 +171,25 @@ class ApiGatewaySecurityTest {
                 .bodyValue("{}")
                 .exchange()
                 .expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void exposesPrometheusEndpointAndBlocksSensitiveActuatorPaths() {
+        webTestClient.get().uri("/actuator/prometheus")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody(String.class)
+                .value(body -> assertThat(body).contains("application=\"api-gateway\""));
+
+        webTestClient.get().uri("/actuator/env")
+                .exchange()
+                .expectStatus().isUnauthorized();
+
+        webTestClient.mutateWith(mockJwt()
+                        .jwt(jwt -> jwt.claim("preferred_username", "admin@pulseops.io")
+                                .claim("realm_access", Map.of("roles", List.of("ADMIN")))))
+                .get().uri("/actuator/env")
+                .exchange()
+                .expectStatus().isForbidden();
     }
 }
