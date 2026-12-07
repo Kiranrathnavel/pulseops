@@ -45,6 +45,7 @@ flowchart LR
 - **At-Least-Once Notifications & DLQ**: `notification-dispatch-service` enforces PostgreSQL idempotency on `(source_event_id, recipient, channel)`, retries transient SMTP/Slack failures with exponential backoff, records every attempt, and routes exhausted failures to `notification.failed.dlq`.
 - **Immutable Audit Ledger**: `audit-service` consumes the 7 core domain topics into PostgreSQL JSONB (`audit_events`) and reconstructs full incident timelines; see [Saga Flow & Recovery](docs/saga-flow.md).
 - **Operator Console UI**: Next.js App Router workspace (`ops-console :3000`) authenticated via Keycloak OIDC PKCE, featuring live triage queues, a slide-over incident inspector backed by `audit-service`, rule/escalation editors, notification DLQ inspection, and a webhook simulator.
+- **End-to-End Observability**: Every service exposes `/actuator/prometheus`, emits Logstash-compatible structured JSON logs with `traceId`/`spanId` MDC correlation, and propagates W3C `traceparent` across HTTP, WebFlux Gateway, PostgreSQL `outbox_events`, and Apache Kafka into Grafana `otel-lgtm` and Prometheus.
 - **Container-Backed Integration Tests**: Full-stack tests spin up real PostgreSQL, Kafka, Redis, and MailHog containers via Testcontainers.
 
 ## Services & Modules
@@ -90,11 +91,19 @@ docker compose ps
 docker compose --profile app up -d --build
 ```
 
+### 4. Run with Prometheus, Grafana, and OpenTelemetry (`otel-lgtm`)
+
+```bash
+OTEL_TRACING_EXPORT_ENABLED=true docker compose --profile app --profile observability up -d --build
+```
+
 ### Service Endpoints
 
 | Service | Address | Purpose |
 |---|---|---|
 | Operator Console | `http://localhost:3000` | Next.js triage dashboard, audit timelines, rules, escalations, and webhook simulator |
+| Grafana (`otel-lgtm`) | `http://localhost:3001` | Pre-provisioned `PulseOps Platform Overview` dashboard, Loki logs, Tempo traces (`--profile observability`) |
+| Prometheus | `http://localhost:9091` | Scrapes `/actuator/prometheus` across all 8 Java services + evaluates `monitoring/alerts/pulseops-rules.yml` |
 | API Gateway | `http://localhost:8080` | Unified API entry point (`/api/v1/alerts`, `/api/v1/rules`, `/api/v1/incidents`, `/api/v1/escalation-policies`, `/api/v1/teams`, `/api/v1/users`, `/api/v1/notifications`, `/api/v1/audit`, `/webhooks/v1/alerts`) |
 | Eureka Dashboard | `http://localhost:8761` | Registered microservice instances |
 | Keycloak | `http://localhost:9090` | OIDC realm (`pulseops`) and token issuer |
@@ -118,4 +127,10 @@ Smoke-check Kafka topic creation and event flow locally:
 
 ```bash
 docker exec pulseops-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+```
+
+Inspect exposed Prometheus custom counters directly on any service (e.g. `alert-ingestion-service`, `api-gateway`, `eureka-server`):
+
+```bash
+docker compose exec alert-ingestion-service wget -qO- http://localhost:8081/actuator/prometheus | grep pulseops_
 ```

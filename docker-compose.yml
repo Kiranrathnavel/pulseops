@@ -9,6 +9,8 @@ volumes:
   postgres_data:
   redis_data:
   kafka_data:
+  prometheus_data:
+  otel_lgtm_data:
 
 services:
   postgres:
@@ -150,6 +152,8 @@ services:
     environment:
       SERVER_PORT: 8761
       EUREKA_HOSTNAME: eureka-server
+      LOG_STRUCTURED_FORMAT: ${LOG_STRUCTURED_FORMAT:-logstash}
+      PULSEOPS_ENV: ${PULSEOPS_ENV:-docker}
     ports:
       - "8761:8761"
     networks:
@@ -187,6 +191,10 @@ services:
       SPRING_DATA_REDIS_PORT: 6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       EUREKA_URI: http://eureka-server:8761/eureka/
+      LOG_STRUCTURED_FORMAT: ${LOG_STRUCTURED_FORMAT:-logstash}
+      OTEL_TRACING_EXPORT_ENABLED: ${OTEL_TRACING_EXPORT_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://otel-lgtm:4318/v1/traces}
+      PULSEOPS_ENV: ${PULSEOPS_ENV:-docker}
     networks:
       - pulseops-net
     healthcheck:
@@ -222,6 +230,10 @@ services:
       SPRING_DATA_REDIS_PORT: 6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       EUREKA_URI: http://eureka-server:8761/eureka/
+      LOG_STRUCTURED_FORMAT: ${LOG_STRUCTURED_FORMAT:-logstash}
+      OTEL_TRACING_EXPORT_ENABLED: ${OTEL_TRACING_EXPORT_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://otel-lgtm:4318/v1/traces}
+      PULSEOPS_ENV: ${PULSEOPS_ENV:-docker}
     networks:
       - pulseops-net
     healthcheck:
@@ -257,6 +269,10 @@ services:
       SPRING_DATA_REDIS_PORT: 6379
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       EUREKA_URI: http://eureka-server:8761/eureka/
+      LOG_STRUCTURED_FORMAT: ${LOG_STRUCTURED_FORMAT:-logstash}
+      OTEL_TRACING_EXPORT_ENABLED: ${OTEL_TRACING_EXPORT_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://otel-lgtm:4318/v1/traces}
+      PULSEOPS_ENV: ${PULSEOPS_ENV:-docker}
     networks:
       - pulseops-net
     healthcheck:
@@ -288,6 +304,10 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       EUREKA_URI: http://eureka-server:8761/eureka/
+      LOG_STRUCTURED_FORMAT: ${LOG_STRUCTURED_FORMAT:-logstash}
+      OTEL_TRACING_EXPORT_ENABLED: ${OTEL_TRACING_EXPORT_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://otel-lgtm:4318/v1/traces}
+      PULSEOPS_ENV: ${PULSEOPS_ENV:-docker}
     networks:
       - pulseops-net
     healthcheck:
@@ -323,6 +343,10 @@ services:
       SPRING_MAIL_PORT: 1025
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       EUREKA_URI: http://eureka-server:8761/eureka/
+      LOG_STRUCTURED_FORMAT: ${LOG_STRUCTURED_FORMAT:-logstash}
+      OTEL_TRACING_EXPORT_ENABLED: ${OTEL_TRACING_EXPORT_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://otel-lgtm:4318/v1/traces}
+      PULSEOPS_ENV: ${PULSEOPS_ENV:-docker}
     networks:
       - pulseops-net
     healthcheck:
@@ -354,6 +378,10 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-pulseops-local-dev}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       EUREKA_URI: http://eureka-server:8761/eureka/
+      LOG_STRUCTURED_FORMAT: ${LOG_STRUCTURED_FORMAT:-logstash}
+      OTEL_TRACING_EXPORT_ENABLED: ${OTEL_TRACING_EXPORT_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://otel-lgtm:4318/v1/traces}
+      PULSEOPS_ENV: ${PULSEOPS_ENV:-docker}
     networks:
       - pulseops-net
     healthcheck:
@@ -390,6 +418,10 @@ services:
       SERVER_PORT: 8080
       KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/pulseops/protocol/openid-connect/certs
       EUREKA_URI: http://eureka-server:8761/eureka/
+      LOG_STRUCTURED_FORMAT: ${LOG_STRUCTURED_FORMAT:-logstash}
+      OTEL_TRACING_EXPORT_ENABLED: ${OTEL_TRACING_EXPORT_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://otel-lgtm:4318/v1/traces}
+      PULSEOPS_ENV: ${PULSEOPS_ENV:-docker}
     ports:
       - "${APP_PORT:-8080}:8080"
     networks:
@@ -428,3 +460,54 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+
+  prometheus:
+    profiles: ["observability"]
+    image: prom/prometheus:v3.2.1
+    container_name: pulseops-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts:/etc/prometheus/rules:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9091}:9090"
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/-/healthy >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  otel-lgtm:
+    profiles: ["observability"]
+    image: grafana/otel-lgtm:latest
+    container_name: pulseops-otel-lgtm
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+      - "${OTLP_GRPC_PORT:-4317}:4317"
+      - "${OTLP_HTTP_PORT:-4318}:4318"
+    volumes:
+      - otel_lgtm_data:/data
+      - ./monitoring/grafana/provisioning/datasources/pulseops-prometheus.yaml:/otel-lgtm/grafana/conf/provisioning/datasources/pulseops-prometheus.yaml:ro
+      - ./monitoring/grafana/provisioning/dashboards/pulseops-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/pulseops-dashboards.yaml:ro
+      - ./monitoring/dashboards/pulseops-overview.json:/otel-lgtm/grafana/conf/provisioning/dashboards/pulseops/pulseops-overview.json:ro
+    networks:
+      - pulseops-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 25s

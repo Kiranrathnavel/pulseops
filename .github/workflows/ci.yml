@@ -29,10 +29,12 @@ jobs:
           persist-credentials: false
 
       - name: Validate Docker Compose configuration
-        run: docker compose --profile app config --quiet
+        run: docker compose --profile app --profile observability config --quiet
 
-      - name: Validate shell script syntax
-        run: bash -n infra/kafka/create-topics.sh
+      - name: Validate shell script and dashboard JSON syntax
+        run: |
+          bash -n infra/kafka/create-topics.sh
+          python3 -m json.tool monitoring/dashboards/pulseops-overview.json > /dev/null
 
   build-and-test:
     name: Build & Test (Java 21)

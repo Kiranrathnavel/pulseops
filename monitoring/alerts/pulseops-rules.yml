@@ -1,0 +1,51 @@
+groups:
+  - name: pulseops.platform.alerts
+    rules:
+      - alert: PulseOpsServiceDown
+        expr: up{job="pulseops-services"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PulseOps service target is down ({{ $labels.service }})"
+          description: "Prometheus failed to scrape /actuator/prometheus on {{ $labels.instance }} for more than 1 minute."
+
+      - alert: PulseOpsHighHttp5xxRate
+        expr: |
+          sum by (application) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            / clamp_min(sum by (application) (rate(http_server_requests_seconds_count[5m])), 0.001) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High HTTP 5xx error ratio on {{ $labels.application }}"
+          description: "More than 5% of HTTP requests returned 5xx responses over the last 5 minutes."
+
+      - alert: PulseOpsHighP99Latency
+        expr: histogram_quantile(0.99, sum by (application, le) (rate(http_server_requests_seconds_bucket[5m]))) > 1.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High P99 HTTP latency on {{ $labels.application }}"
+          description: "P99 request latency exceeded 1.5 seconds over the last 5 minutes."
+
+      - alert: PulseOpsNotificationDlqSpike
+        expr: increase(pulseops_notifications_dispatched_total{status="FAILED_DLQ"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Notifications routed to DLQ ({{ $labels.channel }})"
+          description: "One or more notification deliveries exhausted retries and landed on notification.failed.dlq."
+
+      - alert: PulseOpsHighJvmHeapUsage
+        expr: |
+          sum by (application) (jvm_memory_used_bytes{area="heap"})
+            / clamp_min(sum by (application) (jvm_memory_max_bytes{area="heap"} > 0), 1) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High JVM heap utilization on {{ $labels.application }}"
+          description: "JVM heap usage exceeded 85% of max heap for 5 minutes."
