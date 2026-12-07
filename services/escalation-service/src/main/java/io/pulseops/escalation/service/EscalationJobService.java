@@ -14,6 +14,7 @@ import io.pulseops.escalation.domain.EscalationJobStatus;
 import io.pulseops.escalation.domain.EscalationPolicyEntity;
 import io.pulseops.escalation.domain.OncallUserEntity;
 import io.pulseops.escalation.domain.ProcessedEventEntity;
+import io.pulseops.escalation.domain.TeamMemberEntity;
 import io.pulseops.escalation.repository.EscalationJobRepository;
 import io.pulseops.escalation.repository.EscalationPolicyRepository;
 import io.pulseops.escalation.repository.OncallUserRepository;
@@ -21,10 +22,12 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.pulseops.escalation.repository.ProcessedEventRepository;
+import io.pulseops.escalation.repository.TeamMemberRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,6 +49,8 @@ public class EscalationJobService {
     private final EscalationJobRepository jobRepository;
     private final EscalationPolicyRepository policyRepository;
     private final OncallUserRepository userRepository;
+    @Nullable
+    private final TeamMemberRepository teamMemberRepository;
     private final ProcessedEventRepository processedEventRepository;
     private final OutboxEventWriter outboxEventWriter;
     private final int leaseSeconds;
@@ -57,6 +62,7 @@ public class EscalationJobService {
             EscalationJobRepository jobRepository,
             EscalationPolicyRepository policyRepository,
             OncallUserRepository userRepository,
+            ObjectProvider<TeamMemberRepository> teamMemberRepositoryProvider,
             ProcessedEventRepository processedEventRepository,
             OutboxEventWriter outboxEventWriter,
             @Value("${pulseops.escalation.lease-seconds:30}") int leaseSeconds,
@@ -65,6 +71,7 @@ public class EscalationJobService {
                 jobRepository,
                 policyRepository,
                 userRepository,
+                teamMemberRepositoryProvider.getIfAvailable(),
                 processedEventRepository,
                 outboxEventWriter,
                 leaseSeconds,
@@ -85,6 +92,7 @@ public class EscalationJobService {
                 jobRepository,
                 policyRepository,
                 userRepository,
+                null,
                 processedEventRepository,
                 outboxEventWriter,
                 leaseSeconds,
@@ -102,9 +110,33 @@ public class EscalationJobService {
             int leaseSeconds,
             MeterRegistry meterRegistry,
             Clock clock) {
+        this(
+                jobRepository,
+                policyRepository,
+                userRepository,
+                null,
+                processedEventRepository,
+                outboxEventWriter,
+                leaseSeconds,
+                meterRegistry,
+                clock
+        );
+    }
+
+    EscalationJobService(
+            EscalationJobRepository jobRepository,
+            EscalationPolicyRepository policyRepository,
+            OncallUserRepository userRepository,
+            @Nullable TeamMemberRepository teamMemberRepository,
+            ProcessedEventRepository processedEventRepository,
+            OutboxEventWriter outboxEventWriter,
+            int leaseSeconds,
+            MeterRegistry meterRegistry,
+            Clock clock) {
         this.jobRepository = jobRepository;
         this.policyRepository = policyRepository;
         this.userRepository = userRepository;
+        this.teamMemberRepository = teamMemberRepository;
         this.processedEventRepository = processedEventRepository;
         this.outboxEventWriter = outboxEventWriter;
         this.leaseSeconds = Math.max(leaseSeconds, 1);
@@ -225,7 +257,7 @@ public class EscalationJobService {
 
         int currentTier = job.getTier();
         IncidentStatus targetStatus = currentTier == 2 ? IncidentStatus.ESCALATED : IncidentStatus.CRITICAL;
-        UUID targetUserId = currentTier == 2 ? policy.getTier2UserId() : policy.getTier3UserId();
+        UUID targetUserId = resolveTargetUserId(policy, currentTier);
         OncallUserEntity recipient = targetUserId != null ? userRepository.findById(targetUserId).orElse(null) : null;
 
         EscalationTriggeredEvent triggeredEvent = new EscalationTriggeredEvent(
@@ -291,6 +323,21 @@ public class EscalationJobService {
                         job.getCompletedAt()
                 ))
                 .toList();
+    }
+
+    private UUID resolveTargetUserId(EscalationPolicyEntity policy, int currentTier) {
+        UUID explicitUserId = currentTier == 2 ? policy.getTier2UserId() : policy.getTier3UserId();
+        if (explicitUserId != null) {
+            return explicitUserId;
+        }
+        if (policy.getTeamId() == null || teamMemberRepository == null) {
+            return null;
+        }
+        return teamMemberRepository.findByIdTeamIdOrderByTierOrderAsc(policy.getTeamId()).stream()
+                .filter(member -> member.getTierOrder() == currentTier)
+                .map(member -> member.getId().getUserId())
+                .findFirst()
+                .orElse(null);
     }
 
     private Optional<EscalationPolicyEntity> resolvePolicy(UUID explicitPolicyId) {

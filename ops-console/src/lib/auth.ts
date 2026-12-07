@@ -1,4 +1,4 @@
-import { getRuntimeConfig } from "./runtime-config";
+import { getRuntimeConfig, type RuntimeConfig } from "./runtime-config";
 import type { UserRole } from "./types";
 
 export type SessionMode = "keycloak" | "sandbox";
@@ -10,12 +10,21 @@ export interface AuthSession {
   email: string;
   roles: UserRole[];
   accessToken: string | null;
+  refreshToken?: string | null;
+  idToken?: string | null;
   expiresAt: number | null;
+}
+
+interface TokenEndpointResponse {
+  access_token: string;
+  refresh_token?: string;
+  id_token?: string;
 }
 
 const SESSION_KEY = "pulseops.session.v1";
 const PKCE_KEY = "pulseops.pkce.v1";
 export const SESSION_EVENT = "pulseops-session-change";
+let pendingRefresh: Promise<AuthSession | null> | null = null;
 
 const VALID_ROLES: ReadonlySet<string> = new Set(["ADMIN", "OPERATOR", "VIEWER"]);
 
@@ -94,7 +103,12 @@ export function getStoredSession(): AuthSession | null {
     const raw = window.sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AuthSession;
-    if (parsed.mode === "keycloak" && parsed.expiresAt && Date.now() >= parsed.expiresAt) {
+    if (
+      parsed.mode === "keycloak" &&
+      parsed.expiresAt &&
+      Date.now() >= parsed.expiresAt &&
+      !parsed.refreshToken
+    ) {
       window.sessionStorage.removeItem(SESSION_KEY);
       return null;
     }
@@ -196,15 +210,8 @@ export async function completeKeycloakCallback(code: string, state: string): Pro
     throw new Error(`Keycloak token exchange failed (${response.status})`);
   }
 
-  const tokenPayload = (await response.json()) as { access_token: string };
-  const parsed = parseJwtClaims(tokenPayload.access_token);
-  const session: AuthSession = {
-    mode: "keycloak",
-    ...parsed,
-    accessToken: tokenPayload.access_token,
-  };
-  saveSession(session);
-  return session;
+  const tokenPayload = (await response.json()) as TokenEndpointResponse;
+  return persistKeycloakTokenResponse(tokenPayload);
 }
 
 export async function loginWithKeycloakPassword(
@@ -241,15 +248,75 @@ export async function loginWithKeycloakPassword(
     throw new Error(`Keycloak authentication failed (${response.status}).`);
   }
 
-  const tokenPayload = (await response.json()) as { access_token: string };
+  const tokenPayload = (await response.json()) as TokenEndpointResponse;
+  return persistKeycloakTokenResponse(tokenPayload);
+}
+
+function persistKeycloakTokenResponse(
+  tokenPayload: TokenEndpointResponse,
+  fallbackRefreshToken?: string | null,
+  fallbackIdToken?: string | null
+): AuthSession {
   const parsed = parseJwtClaims(tokenPayload.access_token);
   const session: AuthSession = {
     mode: "keycloak",
     ...parsed,
     accessToken: tokenPayload.access_token,
+    refreshToken: tokenPayload.refresh_token ?? fallbackRefreshToken ?? null,
+    idToken: tokenPayload.id_token ?? fallbackIdToken ?? null,
   };
   saveSession(session);
   return session;
+}
+
+export async function refreshKeycloakSession(): Promise<AuthSession | null> {
+  const current = getStoredSession();
+  if (!current || current.mode !== "keycloak" || !current.refreshToken) {
+    return null;
+  }
+  if (pendingRefresh) {
+    return pendingRefresh;
+  }
+
+  pendingRefresh = (async () => {
+    try {
+      const cfg = await getRuntimeConfig();
+      const body = new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: cfg.keycloakClientId,
+        refresh_token: current.refreshToken!,
+      });
+      const response = await fetch(`${cfg.keycloakUrl}/protocol/openid-connect/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+      });
+      if (!response.ok) {
+        clearSession();
+        return null;
+      }
+      const tokenPayload = (await response.json()) as TokenEndpointResponse;
+      return persistKeycloakTokenResponse(tokenPayload, current.refreshToken, current.idToken);
+    } catch {
+      return null;
+    } finally {
+      pendingRefresh = null;
+    }
+  })();
+
+  return pendingRefresh;
+}
+
+export function buildKeycloakLogoutUrl(cfg: RuntimeConfig, idToken?: string | null): string {
+  const redirectOrigin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+  const params = new URLSearchParams({
+    client_id: cfg.keycloakClientId,
+    post_logout_redirect_uri: `${redirectOrigin}/login`,
+  });
+  if (idToken) {
+    params.set("id_token_hint", idToken);
+  }
+  return `${cfg.keycloakUrl}/protocol/openid-connect/logout?${params.toString()}`;
 }
 
 export function enterSandboxSession(role: UserRole = "ADMIN"): AuthSession {

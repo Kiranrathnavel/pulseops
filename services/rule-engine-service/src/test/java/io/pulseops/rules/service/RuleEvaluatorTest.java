@@ -47,6 +47,18 @@ class RuleEvaluatorTest {
         assertThat(evaluator.evaluate(missingLabel, List.of(rule))).isEmpty();
     }
 
+    @Test
+    void matchesPipeDelimitedSeverityPatternAsWellAsCommaDelimited() {
+        RuleResponse pipeRule = rule("pipe-rule", 1, "prometheus", "CRITICAL|HIGH",
+                Map.of(), IncidentPriority.P1, true);
+
+        AlertReceivedEvent highAlert = sampleAlert("prometheus", AlertSeverity.HIGH, Map.of());
+        AlertReceivedEvent infoAlert = sampleAlert("prometheus", AlertSeverity.INFO, Map.of());
+
+        assertThat(evaluator.evaluate(highAlert, List.of(pipeRule))).isPresent();
+        assertThat(evaluator.evaluate(infoAlert, List.of(pipeRule))).isEmpty();
+    }
+
     private RuleResponse rule(
             String name,
             int rank,

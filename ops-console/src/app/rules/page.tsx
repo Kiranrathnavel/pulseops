@@ -121,9 +121,10 @@ export default function RulesPage() {
     e.preventDefault();
     setSaving(true);
     setError(null);
+    const parsedRank = Number.parseInt(rank, 10);
     const payload: RuleUpsertPayload = {
       name: name.trim(),
-      rank: Number.parseInt(rank, 10) || 1,
+      rank: Number.isNaN(parsedRank) ? 1 : parsedRank,
       scope: scope.trim() || "global",
       source_pattern: sourcePattern.trim() || null,
       severity_pattern: severityPattern.trim() || null,
@@ -285,7 +286,7 @@ export default function RulesPage() {
                   id="rule-severity"
                   value={severityPattern}
                   onChange={(e) => setSeverityPattern(e.target.value)}
-                  placeholder="CRITICAL|HIGH"
+                  placeholder="CRITICAL,HIGH"
                   className="w-full h-9 px-3 rounded-md border border-control bg-sheet text-[13px] mono-id"
                 />
               </div>

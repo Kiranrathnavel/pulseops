@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 @Service
 @Slf4j
@@ -320,7 +321,16 @@ public class NotificationDispatchService {
         } else {
             page = notificationRepository.findAll(pageable);
         }
-        return page.map(entity -> toResponse(entity, List.of()));
+        List<UUID> notificationIds = page.getContent().stream().map(NotificationEntity::getId).toList();
+        Map<UUID, List<NotificationResponse.NotificationAttemptResponse>> attemptsByNotification = notificationIds.isEmpty()
+                ? Map.of()
+                : attemptRepository.findByNotificationIdInOrderByNotificationIdAscAttemptNumberAsc(notificationIds)
+                        .stream()
+                        .collect(Collectors.groupingBy(
+                                NotificationAttemptEntity::getNotificationId,
+                                Collectors.mapping(this::toAttemptResponse, Collectors.toList())
+                        ));
+        return page.map(entity -> toResponse(entity, attemptsByNotification.getOrDefault(entity.getId(), List.of())));
     }
 
     @Transactional(readOnly = true)
@@ -330,10 +340,19 @@ public class NotificationDispatchService {
         List<NotificationResponse.NotificationAttemptResponse> attempts = attemptRepository
                 .findByNotificationIdOrderByAttemptNumberAsc(id)
                 .stream()
-                .map(a -> new NotificationResponse.NotificationAttemptResponse(
-                        a.getId(), a.getAttemptNumber(), a.getStatus(), a.getErrorMessage(), a.getAttemptedAt()))
+                .map(this::toAttemptResponse)
                 .toList();
         return toResponse(entity, attempts);
+    }
+
+    private NotificationResponse.NotificationAttemptResponse toAttemptResponse(NotificationAttemptEntity attempt) {
+        return new NotificationResponse.NotificationAttemptResponse(
+                attempt.getId(),
+                attempt.getAttemptNumber(),
+                attempt.getStatus(),
+                attempt.getErrorMessage(),
+                attempt.getAttemptedAt()
+        );
     }
 
     private NotificationResponse toResponse(

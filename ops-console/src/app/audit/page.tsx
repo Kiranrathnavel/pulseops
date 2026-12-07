@@ -19,6 +19,8 @@ const KAFKA_TOPICS = [
   "notification.dispatched",
 ];
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export default function AuditPage() {
   const [topic, setTopic] = useState("");
   const [eventType, setEventType] = useState("");
@@ -28,15 +30,20 @@ export default function AuditPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const trimmedIncidentFilter = incidentFilter.trim();
+  const invalidIncidentUuid = trimmedIncidentFilter.length > 0 && !UUID_PATTERN.test(trimmedIncidentFilter);
 
   const loadAudit = useCallback(async () => {
+    if (trimmedIncidentFilter.length > 0 && !UUID_PATTERN.test(trimmedIncidentFilter)) {
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
       const res = await api.listAuditEvents({
         topic: topic || undefined,
         eventType: eventType.trim() || undefined,
-        incidentId: incidentFilter.trim() || undefined,
+        incidentId: trimmedIncidentFilter || undefined,
         size: 50,
       });
       setEvents(res.content);
@@ -46,7 +53,7 @@ export default function AuditPage() {
     } finally {
       setLoading(false);
     }
-  }, [topic, eventType, incidentFilter]);
+  }, [topic, eventType, trimmedIncidentFilter]);
 
   useEffect(() => {
     void loadAudit();
@@ -107,7 +114,9 @@ export default function AuditPage() {
             />
           </div>
 
-          <span className="text-[12px] text-muted num">{totalElements} ledger records</span>
+          <span className="text-[12px] text-muted num">
+            {invalidIncidentUuid ? "Enter full 36-char UUID to filter" : `${totalElements} ledger records`}
+          </span>
         </div>
 
         {error ? (

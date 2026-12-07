@@ -506,7 +506,7 @@ services:
     networks:
       - pulseops-net
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:3000/api/health >/dev/null"]
       interval: 15s
       timeout: 5s
       retries: 12

@@ -1,4 +1,4 @@
-import { clearSession, getStoredSession } from "./auth";
+import { clearSession, getStoredSession, refreshKeycloakSession } from "./auth";
 import { getRuntimeConfig } from "./runtime-config";
 import { sandboxStore } from "./sandbox-store";
 import {
@@ -52,9 +52,26 @@ function actorName(): string {
   return getStoredSession()?.username || "operator@pulseops.io";
 }
 
-async function request<T>(path: string, init: RequestInit = {}, overrideApiKey?: string): Promise<T> {
-  const cfg = await getRuntimeConfig();
+async function resolveActiveSession(): Promise<ReturnType<typeof getStoredSession>> {
   const session = getStoredSession();
+  if (!session || session.mode !== "keycloak") {
+    return session;
+  }
+  const expiresSoon = session.expiresAt !== null && Date.now() >= session.expiresAt - 30_000;
+  if (expiresSoon && session.refreshToken) {
+    return (await refreshKeycloakSession()) ?? null;
+  }
+  return session;
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  overrideApiKey?: string,
+  allowRefreshRetry = true
+): Promise<T> {
+  const cfg = await getRuntimeConfig();
+  const session = overrideApiKey ? null : await resolveActiveSession();
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -81,6 +98,12 @@ async function request<T>(path: string, init: RequestInit = {}, overrideApiKey?:
   }
 
   if (response.status === 401 && !overrideApiKey) {
+    if (allowRefreshRetry && session?.mode === "keycloak" && session.refreshToken) {
+      const refreshed = await refreshKeycloakSession();
+      if (refreshed?.accessToken) {
+        return request<T>(path, init, undefined, false);
+      }
+    }
     clearSession();
     throw new PulseOpsApiError(401, "UNAUTHORIZED", "Session expired. Please sign in again.");
   }

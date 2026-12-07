@@ -156,7 +156,8 @@ class NotificationDispatchIntegrationTest {
                             .header(GatewaySecurityHeaders.HEADER_ROLES, "VIEWER"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.content[0].attempts").value(3))
-                    .andExpect(jsonPath("$.content[0].channel").value("SLACK"));
+                    .andExpect(jsonPath("$.content[0].channel").value("SLACK"))
+                    .andExpect(jsonPath("$.content[0].attempt_history.length()").value(3));
         }
     }
 }

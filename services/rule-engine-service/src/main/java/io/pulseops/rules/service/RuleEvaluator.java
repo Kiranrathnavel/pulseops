@@ -45,7 +45,7 @@ public class RuleEvaluator {
             return false;
         }
         String target = severity.name();
-        for (String token : severityPattern.split(",")) {
+        for (String token : severityPattern.split("[,|]")) {
             if (target.equalsIgnoreCase(token.trim())) {
                 return true;
             }

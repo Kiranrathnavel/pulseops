@@ -1,7 +1,7 @@
 import React from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { enterSandboxSession, clearSession, parseJwtClaims } from "@/lib/auth";
+import { buildKeycloakLogoutUrl, enterSandboxSession, clearSession, parseJwtClaims } from "@/lib/auth";
 import { resetSandboxDb, sandboxStore } from "@/lib/sandbox-store";
 import { normalizePage } from "@/lib/types";
 import { SessionProvider } from "@/components/SessionContext";
@@ -118,5 +118,20 @@ describe("PulseOps Console core auth, store, and UI", () => {
     await waitFor(() => {
       expect(screen.getAllByText("ACKNOWLEDGED").length).toBeGreaterThan(0);
     });
+  });
+
+  it("builds OIDC RP-initiated logout URL with id_token_hint when configured", () => {
+    const url = buildKeycloakLogoutUrl(
+      {
+        apiGatewayUrl: "http://localhost:8080",
+        keycloakUrl: "http://localhost:9090/realms/pulseops",
+        keycloakClientId: "pulseops-console",
+        mailhogUrl: "http://localhost:8025",
+      },
+      "id-tok-123"
+    );
+    expect(url).toContain("http://localhost:9090/realms/pulseops/protocol/openid-connect/logout");
+    expect(url).toContain("client_id=pulseops-console");
+    expect(url).toContain("id_token_hint=id-tok-123");
   });
 });

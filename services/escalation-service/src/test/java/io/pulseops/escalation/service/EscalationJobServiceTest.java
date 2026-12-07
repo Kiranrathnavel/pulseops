@@ -10,10 +10,12 @@ import io.pulseops.escalation.domain.EscalationJobEntity;
 import io.pulseops.escalation.domain.EscalationJobStatus;
 import io.pulseops.escalation.domain.EscalationPolicyEntity;
 import io.pulseops.escalation.domain.OncallUserEntity;
+import io.pulseops.escalation.domain.TeamMemberEntity;
 import io.pulseops.escalation.repository.EscalationJobRepository;
 import io.pulseops.escalation.repository.EscalationPolicyRepository;
 import io.pulseops.escalation.repository.OncallUserRepository;
 import io.pulseops.escalation.repository.ProcessedEventRepository;
+import io.pulseops.escalation.repository.TeamMemberRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -48,6 +50,9 @@ class EscalationJobServiceTest {
     private OncallUserRepository userRepository;
 
     @Mock
+    private TeamMemberRepository teamMemberRepository;
+
+    @Mock
     private ProcessedEventRepository processedEventRepository;
 
     @Mock
@@ -64,6 +69,7 @@ class EscalationJobServiceTest {
                 jobRepository,
                 policyRepository,
                 userRepository,
+                teamMemberRepository,
                 processedEventRepository,
                 outboxEventWriter,
                 30,
@@ -128,5 +134,28 @@ class EscalationJobServiceTest {
                 .tag("tier", "3")
                 .counter()
                 .count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void fallsBackToTeamMemberAtCurrentTierWhenExplicitPolicyUserIsUnset() {
+        UUID teamId = UUID.randomUUID();
+        OncallUserEntity teamTier2 = OncallUserEntity.create("team-t2", "team-t2@pulseops.io", "Team T2", null, fixedNow);
+        EscalationPolicyEntity policy = EscalationPolicyEntity.create(
+                "team-default-policy", teamId, 30, 45, null, null, false, true, fixedNow);
+        EscalationJobEntity job = EscalationJobEntity.scheduleTier2(
+                UUID.randomUUID(), "Api5xx", IncidentPriority.P1, policy.getId(), fixedNow, fixedNow);
+        job.claimLease("worker-1", fixedNow.plusSeconds(30), fixedNow);
+
+        when(jobRepository.findById(job.getId())).thenReturn(Optional.of(job));
+        when(policyRepository.findById(policy.getId())).thenReturn(Optional.of(policy));
+        when(teamMemberRepository.findByIdTeamIdOrderByTierOrderAsc(teamId))
+                .thenReturn(List.of(TeamMemberEntity.of(teamId, teamTier2.getId(), 2)));
+        when(userRepository.findById(teamTier2.getId())).thenReturn(Optional.of(teamTier2));
+        when(outboxEventWriter.currentTraceIdOrFallback(anyString())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.executeClaimedJob(job.getId(), "worker-1");
+
+        verify(userRepository).findById(teamTier2.getId());
+        assertThat(job.getStatus()).isEqualTo(EscalationJobStatus.COMPLETED);
     }
 }

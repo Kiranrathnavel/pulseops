@@ -76,7 +76,7 @@ management:
       default: none
     web:
       exposure:
-        include: health,info,prometheus,gateway
+        include: health,info,prometheus
   endpoint:
     health:
       access: read-only
@@ -86,8 +86,6 @@ management:
     info:
       access: read-only
     prometheus:
-      access: read-only
-    gateway:
       access: read-only
   metrics:
     distribution:

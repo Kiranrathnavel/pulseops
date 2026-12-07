@@ -1,15 +1,19 @@
 package io.pulseops.common.kafka;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.serialization.StringSerializer;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.kafka.DefaultKafkaConsumerFactoryCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.core.MicrometerConsumerListener;
 import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.support.serializer.JsonSerializer;
 
@@ -72,5 +76,14 @@ public class PulseOpsKafkaAutoConfiguration {
     @ConditionalOnMissingBean
     public PulseOpsEventPublisher pulseOpsEventPublisher(KafkaTemplate<String, Object> kafkaTemplate) {
         return new PulseOpsEventPublisher(kafkaTemplate);
+    }
+
+    @Bean
+    @ConditionalOnClass({DefaultKafkaConsumerFactoryCustomizer.class, MicrometerConsumerListener.class, MeterRegistry.class})
+    public DefaultKafkaConsumerFactoryCustomizer pulseOpsKafkaConsumerMetricsCustomizer(
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        return consumerFactory -> meterRegistryProvider.ifAvailable(
+                registry -> consumerFactory.addListener(new MicrometerConsumerListener<>(registry))
+        );
     }
 }

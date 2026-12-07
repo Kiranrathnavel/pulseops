@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  buildKeycloakLogoutUrl,
   clearSession,
   enterSandboxSession,
   getStoredSession,
@@ -58,10 +59,17 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   }, [ready, session, pathname, router]);
 
   const logout = useCallback(() => {
+    const current = session || getStoredSession();
     clearSession();
     setSession(null);
+    if (current?.mode === "keycloak") {
+      void (runtimeConfig ? Promise.resolve(runtimeConfig) : getRuntimeConfig()).then((cfg) => {
+        window.location.assign(buildKeycloakLogoutUrl(cfg, current.idToken));
+      });
+      return;
+    }
     router.replace("/login");
-  }, [router]);
+  }, [router, runtimeConfig, session]);
 
   const switchSandboxRole = useCallback((role: UserRole) => {
     const next = enterSandboxSession(role);

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { completeKeycloakCallback } from "@/lib/auth";
@@ -11,8 +11,12 @@ function CallbackHandler() {
   const searchParams = useSearchParams();
   const { refreshSession } = useSession();
   const [error, setError] = useState<string | null>(null);
+  const exchangedRef = useRef(false);
 
   useEffect(() => {
+    if (exchangedRef.current) return;
+    exchangedRef.current = true;
+
     const errParam = searchParams.get("error");
     const errDesc = searchParams.get("error_description");
     if (errParam) {

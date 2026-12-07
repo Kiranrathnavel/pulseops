@@ -14,7 +14,7 @@ public class PulseOpsObservabilityAutoConfiguration {
     @Bean
     public MeterRegistryCustomizer<MeterRegistry> pulseOpsCommonMetricTags(
             @Value("${spring.application.name:pulseops-service}") String applicationName,
-            @Value("${pulseops.observability.env:local}") String environment) {
+            @Value("${pulseops.observability.env:${PULSEOPS_ENV:local}}") String environment) {
         return registry -> registry.config().commonTags(
                 "application", applicationName,
                 "env", environment
