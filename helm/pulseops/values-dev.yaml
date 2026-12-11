@@ -1,0 +1,20 @@
+# Local kind/minikube development overlay.
+# Enable secrets.create ONLY in disposable local clusters.
+secrets:
+  create: true
+  postgresUser: pulseops
+  postgresPassword: pulseops-local-dev
+  keycloakAdmin: admin
+  keycloakAdminPassword: admin-local-dev-change-me
+  keycloakClientSecret: pulseops-dev-secret
+
+config:
+  otelSamplingProbability: "1.0"
+
+services:
+  apiGateway:
+    replicas: 1
+    serviceType: ClusterIP
+  opsConsole:
+    replicas: 1
+    serviceType: ClusterIP

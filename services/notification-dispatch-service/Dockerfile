@@ -19,9 +19,9 @@ RUN --mount=type=cache,target=/root/.m2 mvn -pl services/notification-dispatch-s
 
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
-RUN addgroup -S pulseops && adduser -S pulseops -G pulseops
+RUN addgroup -g 10001 -S pulseops && adduser -u 10001 -S pulseops -G pulseops
 COPY --from=build /workspace/services/notification-dispatch-service/target/notification-dispatch-service-*.jar app.jar
-RUN chown pulseops:pulseops app.jar
-USER pulseops
+RUN chown 10001:10001 app.jar
+USER 10001:10001
 EXPOSE 8085
-ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+ENTRYPOINT ["sh", "-c", "exec java ${JAVA_OPTS:--XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0} -jar /app/app.jar"]

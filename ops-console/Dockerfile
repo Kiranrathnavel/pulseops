@@ -18,11 +18,11 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 
-RUN addgroup -S pulseops && adduser -S pulseops -G pulseops
+RUN addgroup -g 10001 -S pulseops && adduser -u 10001 -S pulseops -G pulseops
 COPY --from=builder /app/public ./public
-COPY --from=builder --chown=pulseops:pulseops /app/.next/standalone ./
-COPY --from=builder --chown=pulseops:pulseops /app/.next/static ./.next/static
+COPY --from=builder --chown=10001:10001 /app/.next/standalone ./
+COPY --from=builder --chown=10001:10001 /app/.next/static ./.next/static
 
-USER pulseops
+USER 10001:10001
 EXPOSE 3000
 CMD ["node", "server.js"]

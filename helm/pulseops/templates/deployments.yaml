@@ -1,0 +1,82 @@
+{{- $secretName := include "pulseops.secretName" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- range $key, $svc := .Values.services }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $svc.name }}
+  namespace: {{ $ns }}
+  labels:
+    app: {{ $svc.name }}
+    pulseops.io/tier: {{ $svc.tier }}
+    {{- include "pulseops.commonLabels" $ | nindent 4 }}
+spec:
+  replicas: {{ $svc.replicas }}
+  selector:
+    matchLabels:
+      app: {{ $svc.name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $svc.name }}
+        pulseops.io/tier: {{ $svc.tier }}
+    spec:
+      serviceAccountName: pulseops-workload
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ if eq $svc.name "ops-console" }}20{{ else }}30{{ end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $svc.name }}
+          image: {{ include "pulseops.image" (dict "root" $ "name" $svc.name) | quote }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          ports:
+            - containerPort: {{ $svc.port }}
+          envFrom:
+            - configMapRef:
+                name: pulseops-config
+          {{- if ne $svc.name "ops-console" }}
+          env:
+            - name: SERVER_PORT
+              value: {{ $svc.port | quote }}
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0"
+            {{- if $svc.dbName }}
+            - name: SPRING_DATASOURCE_URL
+              value: {{ printf "jdbc:postgresql://postgres.%s.svc.cluster.local:5432/%s" $ns $svc.dbName | quote }}
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: POSTGRES_USER
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: POSTGRES_PASSWORD
+            {{- end }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: {{ if eq $svc.name "ops-console" }}/api/runtime-config{{ else }}/actuator/health/liveness{{ end }}
+              port: {{ $svc.port }}
+            initialDelaySeconds: {{ if eq $svc.tier "edge" }}20{{ else }}35{{ end }}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: {{ if eq $svc.name "ops-console" }}/api/runtime-config{{ else }}/actuator/health/readiness{{ end }}
+              port: {{ $svc.port }}
+            initialDelaySeconds: {{ if eq $svc.tier "edge" }}10{{ else }}25{{ end }}
+            periodSeconds: 5
+{{- end }}

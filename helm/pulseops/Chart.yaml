@@ -1,0 +1,19 @@
+apiVersion: v2
+name: pulseops
+description: Event-driven incident management, deduplication, escalation, and replay platform on Spring Boot 3.5, Kafka, PostgreSQL, Redis, and Next.js
+type: application
+version: 0.1.0
+appVersion: "0.1.0-SNAPSHOT"
+keywords:
+  - pulseops
+  - spring-boot
+  - kafka
+  - incident-management
+  - kubernetes
+  - keda
+home: https://github.com/Kiranrathnavel/pulseops
+sources:
+  - https://github.com/Kiranrathnavel/pulseops
+maintainers:
+  - name: Kiranrathnavel
+    email: kiranrathnavelu@proton.me

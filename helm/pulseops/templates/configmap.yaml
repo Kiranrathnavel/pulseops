@@ -1,0 +1,171 @@
+{{- $ns := .Release.Namespace -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pulseops-config
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pulseops.commonLabels" . | nindent 4 }}
+data:
+  PULSEOPS_ENV: {{ .Values.config.env | quote }}
+  LOG_STRUCTURED_FORMAT: {{ .Values.config.logStructuredFormat | quote }}
+  EUREKA_ENABLED: "false"
+  SPRING_DATA_REDIS_HOST: {{ printf "redis.%s.svc.cluster.local" $ns | quote }}
+  SPRING_DATA_REDIS_PORT: "6379"
+  KAFKA_BOOTSTRAP_SERVERS: {{ printf "kafka.%s.svc.cluster.local:9092" $ns | quote }}
+  KEYCLOAK_JWK_SET_URI: {{ printf "http://keycloak.%s.svc.cluster.local:8080/realms/pulseops/protocol/openid-connect/certs" $ns | quote }}
+  ALERT_INGESTION_URI: {{ printf "http://alert-ingestion-service.%s.svc.cluster.local:%v" $ns .Values.services.alertIngestion.port | quote }}
+  RULE_ENGINE_URI: {{ printf "http://rule-engine-service.%s.svc.cluster.local:%v" $ns .Values.services.ruleEngine.port | quote }}
+  INCIDENT_LIFECYCLE_URI: {{ printf "http://incident-lifecycle-service.%s.svc.cluster.local:%v" $ns .Values.services.incidentLifecycle.port | quote }}
+  ESCALATION_URI: {{ printf "http://escalation-service.%s.svc.cluster.local:%v" $ns .Values.services.escalation.port | quote }}
+  NOTIFICATION_DISPATCH_URI: {{ printf "http://notification-dispatch-service.%s.svc.cluster.local:%v" $ns .Values.services.notificationDispatch.port | quote }}
+  AUDIT_SERVICE_URI: {{ printf "http://audit-service.%s.svc.cluster.local:%v" $ns .Values.services.audit.port | quote }}
+  API_KEY_VERIFY_URL: {{ printf "http://alert-ingestion-service.%s.svc.cluster.local:%v/internal/v1/api-keys/verify" $ns .Values.services.alertIngestion.port | quote }}
+  CORS_ALLOWED_ORIGINS: {{ printf "%s,http://ops-console.%s.svc.cluster.local:%v" .Values.config.corsAllowedOrigins $ns .Values.services.opsConsole.port | quote }}
+  OTEL_TRACING_EXPORT_ENABLED: {{ .Values.config.otelTracingExportEnabled | quote }}
+  OTEL_TRACING_SAMPLING_PROBABILITY: {{ .Values.config.otelSamplingProbability | quote }}
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: {{ printf "http://otel-lgtm.%s.svc.cluster.local:4318/v1/traces" $ns | quote }}
+  SPRING_MAIL_HOST: {{ printf "mailhog.%s.svc.cluster.local" $ns | quote }}
+  SPRING_MAIL_PORT: "1025"
+  MAIL_HEALTH_ENABLED: {{ .Values.config.mailHealthEnabled | quote }}
+  REPLAY_ENABLED: {{ .Values.config.replayEnabled | quote }}
+  REPLAY_NOTIFICATION_SIDE_EFFECTS_ENABLED: {{ .Values.config.replayNotificationSideEffectsEnabled | quote }}
+  API_GATEWAY_URL: {{ .Values.config.apiGatewayUrl | quote }}
+  KEYCLOAK_URL: {{ .Values.config.keycloakPublicUrl | quote }}
+  KEYCLOAK_CLIENT_ID: {{ .Values.config.keycloakClientId | quote }}
+  MAILHOG_URL: {{ .Values.config.mailhogPublicUrl | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pulseops-postgres-init
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pulseops.commonLabels" . | nindent 4 }}
+data:
+  init-databases.sql: |
+    CREATE DATABASE alert_db;
+    CREATE DATABASE rule_db;
+    CREATE DATABASE incident_db;
+    CREATE DATABASE escalation_db;
+    CREATE DATABASE notification_db;
+    CREATE DATABASE audit_db;
+    CREATE DATABASE keycloak_db;
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-k8s-config
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pulseops.commonLabels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+    scrape_configs:
+      - job_name: pulseops-services
+        metrics_path: /actuator/prometheus
+        static_configs:
+          - targets:
+              - {{ printf "api-gateway.%s.svc.cluster.local:%v" $ns .Values.services.apiGateway.port }}
+              - {{ printf "alert-ingestion-service.%s.svc.cluster.local:%v" $ns .Values.services.alertIngestion.port }}
+              - {{ printf "rule-engine-service.%s.svc.cluster.local:%v" $ns .Values.services.ruleEngine.port }}
+              - {{ printf "incident-lifecycle-service.%s.svc.cluster.local:%v" $ns .Values.services.incidentLifecycle.port }}
+              - {{ printf "escalation-service.%s.svc.cluster.local:%v" $ns .Values.services.escalation.port }}
+              - {{ printf "notification-dispatch-service.%s.svc.cluster.local:%v" $ns .Values.services.notificationDispatch.port }}
+              - {{ printf "audit-service.%s.svc.cluster.local:%v" $ns .Values.services.audit.port }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pulseops-keycloak-realm
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pulseops.commonLabels" . | nindent 4 }}
+data:
+  pulseops-realm.json: |
+    {
+      "realm": "pulseops",
+      "enabled": true,
+      "displayName": "PulseOps Incident Management",
+      "sslRequired": "external",
+      "registrationAllowed": false,
+      "loginWithEmailAllowed": true,
+      "duplicateEmailsAllowed": false,
+      "resetPasswordAllowed": false,
+      "editUsernameAllowed": false,
+      "bruteForceProtected": true,
+      "roles": {
+        "realm": [
+          { "name": "ADMIN", "description": "Full platform administration including rules, policies, users, and API keys" },
+          { "name": "OPERATOR", "description": "On-call responder who can acknowledge, resolve, and annotate incidents" },
+          { "name": "VIEWER", "description": "Read-only access to incidents, notifications, and audit timelines" }
+        ]
+      },
+      "clients": [
+        {
+          "clientId": "pulseops-api",
+          "name": "PulseOps Backend & Gateway API",
+          "enabled": true,
+          "protocol": "openid-connect",
+          "publicClient": false,
+          "secret": {{ default "pulseops-dev-secret" .Values.secrets.keycloakClientSecret | quote }},
+          "standardFlowEnabled": true,
+          "implicitFlowEnabled": false,
+          "directAccessGrantsEnabled": true,
+          "serviceAccountsEnabled": false,
+          "redirectUris": ["http://localhost:3000/*", "http://localhost:8080/*"],
+          "webOrigins": ["http://localhost:3000", "http://localhost:8080"],
+          "attributes": { "access.token.lifespan": "3600" },
+          "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"]
+        },
+        {
+          "clientId": "pulseops-console",
+          "name": "PulseOps Next.js Operator Console",
+          "enabled": true,
+          "protocol": "openid-connect",
+          "publicClient": true,
+          "standardFlowEnabled": true,
+          "implicitFlowEnabled": false,
+          "directAccessGrantsEnabled": true,
+          "redirectUris": ["http://localhost:3000/*"],
+          "webOrigins": ["http://localhost:3000"],
+          "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "3600" },
+          "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"]
+        }
+      ],
+      "users": [
+        {
+          "username": "admin@pulseops.io",
+          "email": "admin@pulseops.io",
+          "firstName": "Arjun",
+          "lastName": "Admin",
+          "enabled": true,
+          "emailVerified": true,
+          "credentials": [{ "type": "password", "value": "admin123", "temporary": false }],
+          "realmRoles": ["ADMIN", "OPERATOR"]
+        },
+        {
+          "username": "operator@pulseops.io",
+          "email": "operator@pulseops.io",
+          "firstName": "Rajan",
+          "lastName": "Operator",
+          "enabled": true,
+          "emailVerified": true,
+          "credentials": [{ "type": "password", "value": "operator123", "temporary": false }],
+          "realmRoles": ["OPERATOR"]
+        },
+        {
+          "username": "viewer@pulseops.io",
+          "email": "viewer@pulseops.io",
+          "firstName": "Priya",
+          "lastName": "Viewer",
+          "enabled": true,
+          "emailVerified": true,
+          "credentials": [{ "type": "password", "value": "viewer123", "temporary": false }],
+          "realmRoles": ["VIEWER"]
+        }
+      ]
+    }

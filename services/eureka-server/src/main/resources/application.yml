@@ -1,9 +1,12 @@
 server:
   port: ${SERVER_PORT:8761}
+  shutdown: graceful
 
 spring:
   application:
     name: eureka-server
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
 
 eureka:
   instance:
@@ -29,6 +32,9 @@ management:
       access: read-only
       probes:
         enabled: true
+      group:
+        readiness:
+          include: readinessState
     info:
       access: read-only
     prometheus:

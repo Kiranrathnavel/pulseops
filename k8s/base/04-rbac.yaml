@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pulseops-workload
+  namespace: pulseops
+  labels:
+    app.kubernetes.io/part-of: pulseops
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pulseops-workload-minimal
+  namespace: pulseops
+rules: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pulseops-workload-minimal
+  namespace: pulseops
+subjects:
+  - kind: ServiceAccount
+    name: pulseops-workload
+    namespace: pulseops
+roleRef:
+  kind: Role
+  name: pulseops-workload-minimal
+  apiGroup: rbac.authorization.k8s.io

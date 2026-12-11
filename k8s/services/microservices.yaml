@@ -1,0 +1,563 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: alert-ingestion-service
+  namespace: pulseops
+  labels:
+    app: alert-ingestion-service
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8081
+      targetPort: 8081
+  selector:
+    app: alert-ingestion-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alert-ingestion-service
+  namespace: pulseops
+  labels:
+    app: alert-ingestion-service
+    pulseops.io/tier: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alert-ingestion-service
+  template:
+    metadata:
+      labels:
+        app: alert-ingestion-service
+        pulseops.io/tier: backend
+    spec:
+      serviceAccountName: pulseops-workload
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: alert-ingestion-service
+          image: ghcr.io/kiranrathnavel/pulseops-alert-ingestion-service:0.1.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8081
+          envFrom:
+            - configMapRef:
+                name: pulseops-config
+          env:
+            - name: SERVER_PORT
+              value: "8081"
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0"
+            - name: SPRING_DATASOURCE_URL
+              value: "jdbc:postgresql://postgres.pulseops.svc.cluster.local:5432/alert_db"
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_USER
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8081
+            initialDelaySeconds: 35
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8081
+            initialDelaySeconds: 25
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rule-engine-service
+  namespace: pulseops
+  labels:
+    app: rule-engine-service
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8082
+      targetPort: 8082
+  selector:
+    app: rule-engine-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rule-engine-service
+  namespace: pulseops
+  labels:
+    app: rule-engine-service
+    pulseops.io/tier: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rule-engine-service
+  template:
+    metadata:
+      labels:
+        app: rule-engine-service
+        pulseops.io/tier: backend
+    spec:
+      serviceAccountName: pulseops-workload
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rule-engine-service
+          image: ghcr.io/kiranrathnavel/pulseops-rule-engine-service:0.1.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8082
+          envFrom:
+            - configMapRef:
+                name: pulseops-config
+          env:
+            - name: SERVER_PORT
+              value: "8082"
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0"
+            - name: SPRING_DATASOURCE_URL
+              value: "jdbc:postgresql://postgres.pulseops.svc.cluster.local:5432/rule_db"
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_USER
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8082
+            initialDelaySeconds: 35
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8082
+            initialDelaySeconds: 25
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: incident-lifecycle-service
+  namespace: pulseops
+  labels:
+    app: incident-lifecycle-service
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8083
+      targetPort: 8083
+  selector:
+    app: incident-lifecycle-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: incident-lifecycle-service
+  namespace: pulseops
+  labels:
+    app: incident-lifecycle-service
+    pulseops.io/tier: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: incident-lifecycle-service
+  template:
+    metadata:
+      labels:
+        app: incident-lifecycle-service
+        pulseops.io/tier: backend
+    spec:
+      serviceAccountName: pulseops-workload
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: incident-lifecycle-service
+          image: ghcr.io/kiranrathnavel/pulseops-incident-lifecycle-service:0.1.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8083
+          envFrom:
+            - configMapRef:
+                name: pulseops-config
+          env:
+            - name: SERVER_PORT
+              value: "8083"
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0"
+            - name: SPRING_DATASOURCE_URL
+              value: "jdbc:postgresql://postgres.pulseops.svc.cluster.local:5432/incident_db"
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_USER
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8083
+            initialDelaySeconds: 35
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8083
+            initialDelaySeconds: 25
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: escalation-service
+  namespace: pulseops
+  labels:
+    app: escalation-service
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8084
+      targetPort: 8084
+  selector:
+    app: escalation-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: escalation-service
+  namespace: pulseops
+  labels:
+    app: escalation-service
+    pulseops.io/tier: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: escalation-service
+  template:
+    metadata:
+      labels:
+        app: escalation-service
+        pulseops.io/tier: backend
+    spec:
+      serviceAccountName: pulseops-workload
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: escalation-service
+          image: ghcr.io/kiranrathnavel/pulseops-escalation-service:0.1.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8084
+          envFrom:
+            - configMapRef:
+                name: pulseops-config
+          env:
+            - name: SERVER_PORT
+              value: "8084"
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0"
+            - name: SPRING_DATASOURCE_URL
+              value: "jdbc:postgresql://postgres.pulseops.svc.cluster.local:5432/escalation_db"
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_USER
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 200m
+              memory: 384Mi
+            limits:
+              cpu: 800m
+              memory: 640Mi
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8084
+            initialDelaySeconds: 35
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8084
+            initialDelaySeconds: 25
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notification-dispatch-service
+  namespace: pulseops
+  labels:
+    app: notification-dispatch-service
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8085
+      targetPort: 8085
+  selector:
+    app: notification-dispatch-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-dispatch-service
+  namespace: pulseops
+  labels:
+    app: notification-dispatch-service
+    pulseops.io/tier: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notification-dispatch-service
+  template:
+    metadata:
+      labels:
+        app: notification-dispatch-service
+        pulseops.io/tier: backend
+    spec:
+      serviceAccountName: pulseops-workload
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: notification-dispatch-service
+          image: ghcr.io/kiranrathnavel/pulseops-notification-dispatch-service:0.1.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8085
+          envFrom:
+            - configMapRef:
+                name: pulseops-config
+          env:
+            - name: SERVER_PORT
+              value: "8085"
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0"
+            - name: SPRING_DATASOURCE_URL
+              value: "jdbc:postgresql://postgres.pulseops.svc.cluster.local:5432/notification_db"
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_USER
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 200m
+              memory: 384Mi
+            limits:
+              cpu: 800m
+              memory: 640Mi
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8085
+            initialDelaySeconds: 35
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8085
+            initialDelaySeconds: 25
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: audit-service
+  namespace: pulseops
+  labels:
+    app: audit-service
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8086
+      targetPort: 8086
+  selector:
+    app: audit-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: audit-service
+  namespace: pulseops
+  labels:
+    app: audit-service
+    pulseops.io/tier: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: audit-service
+  template:
+    metadata:
+      labels:
+        app: audit-service
+        pulseops.io/tier: backend
+    spec:
+      serviceAccountName: pulseops-workload
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: audit-service
+          image: ghcr.io/kiranrathnavel/pulseops-audit-service:0.1.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8086
+          envFrom:
+            - configMapRef:
+                name: pulseops-config
+          env:
+            - name: SERVER_PORT
+              value: "8086"
+            - name: JAVA_OPTS
+              value: "-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=25.0"
+            - name: SPRING_DATASOURCE_URL
+              value: "jdbc:postgresql://postgres.pulseops.svc.cluster.local:5432/audit_db"
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_USER
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pulseops-secrets
+                  key: POSTGRES_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 200m
+              memory: 384Mi
+            limits:
+              cpu: 800m
+              memory: 640Mi
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8086
+            initialDelaySeconds: 35
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8086
+            initialDelaySeconds: 25
+            periodSeconds: 5

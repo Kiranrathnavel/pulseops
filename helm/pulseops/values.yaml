@@ -1,0 +1,250 @@
+namespace:
+  create: false
+
+global:
+  imageRegistry: ghcr.io/kiranrathnavel
+  imageTag: 0.1.0-SNAPSHOT
+  imagePullPolicy: IfNotPresent
+
+secrets:
+  # Keep false in shared/staging/production environments and inject a Kubernetes Secret externally.
+  create: false
+  existingSecret: pulseops-secrets
+  postgresUser: ""
+  postgresPassword: ""
+  keycloakAdmin: ""
+  keycloakAdminPassword: ""
+  keycloakClientSecret: ""
+
+config:
+  env: kubernetes
+  logStructuredFormat: logstash
+  corsAllowedOrigins: "http://localhost:3000,http://localhost:8080"
+  otelTracingExportEnabled: "true"
+  otelSamplingProbability: "1.0"
+  mailHealthEnabled: "false"
+  replayEnabled: "true"
+  replayNotificationSideEffectsEnabled: "false"
+  apiGatewayUrl: "http://localhost:8080"
+  keycloakPublicUrl: "http://localhost:9090/realms/pulseops"
+  keycloakClientId: "pulseops-console"
+  mailhogPublicUrl: "http://localhost:8025"
+
+networkPolicy:
+  enabled: true
+  kedaNamespace: keda
+
+hpa:
+  enabled: true
+  alertIngestion:
+    minReplicas: 1
+    maxReplicas: 5
+    targetCpuUtilizationPercentage: 70
+
+keda:
+  # Enable after installing KEDA CRDs in the cluster.
+  enabled: false
+  pollingInterval: 15
+  cooldownPeriod: 60
+  ruleEngine:
+    minReplicas: 1
+    maxReplicas: 5
+    lagThreshold: "100"
+  incidentLifecycle:
+    minReplicas: 1
+    maxReplicas: 5
+    lagThreshold: "100"
+  notificationDispatch:
+    minReplicas: 1
+    maxReplicas: 5
+    lagThreshold: "50"
+
+infra:
+  enabled: true
+  postgres:
+    image: postgres:15-alpine
+    storage: 5Gi
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+  redis:
+    image: redis:7-alpine
+    storage: 2Gi
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+  kafka:
+    image: apache/kafka:3.9.0
+    storage: 10Gi
+    clusterId: "MkU3OEVBNTcwNTJENDM2Qk"
+    resources:
+      requests:
+        cpu: 350m
+        memory: 768Mi
+      limits:
+        cpu: "1"
+        memory: 1536Mi
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0.5
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  otelLgtm:
+    image: grafana/otel-lgtm:latest
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+
+services:
+  apiGateway:
+    name: api-gateway
+    tier: edge
+    port: 8080
+    serviceType: LoadBalancer
+    replicas: 2
+    healthPrefix: /actuator/health
+    resources:
+      requests:
+        cpu: 250m
+        memory: 384Mi
+      limits:
+        cpu: "1"
+        memory: 768Mi
+  opsConsole:
+    name: ops-console
+    tier: edge
+    port: 3000
+    serviceType: LoadBalancer
+    replicas: 1
+    healthPrefix: /api/runtime-config
+    resources:
+      requests:
+        cpu: 100m
+        memory: 192Mi
+      limits:
+        cpu: 500m
+        memory: 384Mi
+  alertIngestion:
+    name: alert-ingestion-service
+    tier: backend
+    port: 8081
+    dbName: alert_db
+    serviceType: ClusterIP
+    replicas: 1
+    healthPrefix: /actuator/health
+    resources:
+      requests:
+        cpu: 250m
+        memory: 384Mi
+      limits:
+        cpu: "1"
+        memory: 768Mi
+  ruleEngine:
+    name: rule-engine-service
+    tier: backend
+    port: 8082
+    dbName: rule_db
+    serviceType: ClusterIP
+    replicas: 1
+    healthPrefix: /actuator/health
+    resources:
+      requests:
+        cpu: 250m
+        memory: 384Mi
+      limits:
+        cpu: "1"
+        memory: 768Mi
+  incidentLifecycle:
+    name: incident-lifecycle-service
+    tier: backend
+    port: 8083
+    dbName: incident_db
+    serviceType: ClusterIP
+    replicas: 1
+    healthPrefix: /actuator/health
+    resources:
+      requests:
+        cpu: 250m
+        memory: 384Mi
+      limits:
+        cpu: "1"
+        memory: 768Mi
+  escalation:
+    name: escalation-service
+    tier: backend
+    port: 8084
+    dbName: escalation_db
+    serviceType: ClusterIP
+    replicas: 1
+    healthPrefix: /actuator/health
+    resources:
+      requests:
+        cpu: 200m
+        memory: 384Mi
+      limits:
+        cpu: 800m
+        memory: 640Mi
+  notificationDispatch:
+    name: notification-dispatch-service
+    tier: backend
+    port: 8085
+    dbName: notification_db
+    serviceType: ClusterIP
+    replicas: 1
+    healthPrefix: /actuator/health
+    resources:
+      requests:
+        cpu: 200m
+        memory: 384Mi
+      limits:
+        cpu: 800m
+        memory: 640Mi
+  audit:
+    name: audit-service
+    tier: backend
+    port: 8086
+    dbName: audit_db
+    serviceType: ClusterIP
+    replicas: 1
+    healthPrefix: /actuator/health
+    resources:
+      requests:
+        cpu: 200m
+        memory: 384Mi
+      limits:
+        cpu: 800m
+        memory: 640Mi

@@ -1,0 +1,15 @@
+PulseOps deployed into namespace {{ .Release.Namespace }}.
+
+1. Forward local ports to access the UI, Gateway, Keycloak, MailHog, and Grafana:
+   kubectl -n {{ .Release.Namespace }} port-forward svc/ops-console 3000:3000
+   kubectl -n {{ .Release.Namespace }} port-forward svc/api-gateway 8080:8080
+   kubectl -n {{ .Release.Namespace }} port-forward svc/keycloak 9090:8080
+   kubectl -n {{ .Release.Namespace }} port-forward svc/mailhog 8025:8025
+   kubectl -n {{ .Release.Namespace }} port-forward svc/otel-lgtm 3001:3000
+
+2. Verify pod readiness:
+   kubectl -n {{ .Release.Namespace }} get pods
+
+3. If you deploy without values-dev.yaml, ensure secret "{{ include "pulseops.secretName" . }}" exists in namespace {{ .Release.Namespace }}.
+4. To enable KEDA Kafka lag autoscaling after installing KEDA CRDs:
+   helm upgrade {{ .Release.Name }} ./helm/pulseops -n {{ .Release.Namespace }} --set keda.enabled=true

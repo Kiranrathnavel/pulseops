@@ -1,0 +1,34 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pulseops-config
+  namespace: pulseops
+  labels:
+    app.kubernetes.io/part-of: pulseops
+data:
+  PULSEOPS_ENV: "kubernetes"
+  LOG_STRUCTURED_FORMAT: "logstash"
+  EUREKA_ENABLED: "false"
+  SPRING_DATA_REDIS_HOST: "redis.pulseops.svc.cluster.local"
+  SPRING_DATA_REDIS_PORT: "6379"
+  KAFKA_BOOTSTRAP_SERVERS: "kafka.pulseops.svc.cluster.local:9092"
+  KEYCLOAK_JWK_SET_URI: "http://keycloak.pulseops.svc.cluster.local:8080/realms/pulseops/protocol/openid-connect/certs"
+  ALERT_INGESTION_URI: "http://alert-ingestion-service.pulseops.svc.cluster.local:8081"
+  RULE_ENGINE_URI: "http://rule-engine-service.pulseops.svc.cluster.local:8082"
+  INCIDENT_LIFECYCLE_URI: "http://incident-lifecycle-service.pulseops.svc.cluster.local:8083"
+  ESCALATION_URI: "http://escalation-service.pulseops.svc.cluster.local:8084"
+  NOTIFICATION_DISPATCH_URI: "http://notification-dispatch-service.pulseops.svc.cluster.local:8085"
+  AUDIT_SERVICE_URI: "http://audit-service.pulseops.svc.cluster.local:8086"
+  API_KEY_VERIFY_URL: "http://alert-ingestion-service.pulseops.svc.cluster.local:8081/internal/v1/api-keys/verify"
+  CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://localhost:8080,http://ops-console.pulseops.svc.cluster.local:3000"
+  OTEL_TRACING_EXPORT_ENABLED: "true"
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://otel-lgtm.pulseops.svc.cluster.local:4318/v1/traces"
+  SPRING_MAIL_HOST: "mailhog.pulseops.svc.cluster.local"
+  SPRING_MAIL_PORT: "1025"
+  MAIL_HEALTH_ENABLED: "false"
+  REPLAY_ENABLED: "true"
+  REPLAY_NOTIFICATION_SIDE_EFFECTS_ENABLED: "false"
+  API_GATEWAY_URL: "http://localhost:8080"
+  KEYCLOAK_URL: "http://localhost:9090/realms/pulseops"
+  KEYCLOAK_CLIENT_ID: "pulseops-console"
+  MAILHOG_URL: "http://localhost:8025"

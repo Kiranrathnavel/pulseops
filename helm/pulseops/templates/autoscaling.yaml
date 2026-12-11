@@ -1,0 +1,98 @@
+{{- $ns := .Release.Namespace -}}
+{{- if .Values.hpa.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: alert-ingestion-service-hpa
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pulseops.commonLabels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: alert-ingestion-service
+  minReplicas: {{ .Values.hpa.alertIngestion.minReplicas }}
+  maxReplicas: {{ .Values.hpa.alertIngestion.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.hpa.alertIngestion.targetCpuUtilizationPercentage }}
+{{- end }}
+{{- if .Values.keda.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: rule-engine-kafka-scaler
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pulseops.commonLabels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: rule-engine-service
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  minReplicaCount: {{ .Values.keda.ruleEngine.minReplicas }}
+  maxReplicaCount: {{ .Values.keda.ruleEngine.maxReplicas }}
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: {{ printf "kafka.%s.svc.cluster.local:9092" $ns | quote }}
+        consumerGroup: rule-engine-cg
+        topic: alert.raw
+        lagThreshold: {{ .Values.keda.ruleEngine.lagThreshold | quote }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: incident-lifecycle-kafka-scaler
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pulseops.commonLabels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: incident-lifecycle-service
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  minReplicaCount: {{ .Values.keda.incidentLifecycle.minReplicas }}
+  maxReplicaCount: {{ .Values.keda.incidentLifecycle.maxReplicas }}
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: {{ printf "kafka.%s.svc.cluster.local:9092" $ns | quote }}
+        consumerGroup: incident-lifecycle-cg
+        topic: alert.evaluated
+        lagThreshold: {{ .Values.keda.incidentLifecycle.lagThreshold | quote }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: notification-dispatch-kafka-scaler
+  namespace: {{ $ns }}
+  labels:
+    {{- include "pulseops.commonLabels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: notification-dispatch-service
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  minReplicaCount: {{ .Values.keda.notificationDispatch.minReplicas }}
+  maxReplicaCount: {{ .Values.keda.notificationDispatch.maxReplicas }}
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: {{ printf "kafka.%s.svc.cluster.local:9092" $ns | quote }}
+        consumerGroup: notification-cg
+        topic: incident.created
+        lagThreshold: {{ .Values.keda.notificationDispatch.lagThreshold | quote }}
+    - type: kafka
+      metadata:
+        bootstrapServers: {{ printf "kafka.%s.svc.cluster.local:9092" $ns | quote }}
+        consumerGroup: notification-cg
+        topic: escalation.triggered
+        lagThreshold: {{ .Values.keda.notificationDispatch.lagThreshold | quote }}
+{{- end }}

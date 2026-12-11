@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pulseops-postgres-init
+  namespace: pulseops
+data:
+  init-databases.sql: |
+    CREATE DATABASE alert_db;
+    CREATE DATABASE rule_db;
+    CREATE DATABASE incident_db;
+    CREATE DATABASE escalation_db;
+    CREATE DATABASE notification_db;
+    CREATE DATABASE audit_db;
+    CREATE DATABASE keycloak_db;

@@ -1,0 +1,153 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pulseops-keycloak-realm
+  namespace: pulseops
+  labels:
+    app.kubernetes.io/part-of: pulseops
+data:
+  pulseops-realm.json: |
+    {
+      "realm": "pulseops",
+      "enabled": true,
+      "displayName": "PulseOps Incident Management",
+      "sslRequired": "external",
+      "registrationAllowed": false,
+      "loginWithEmailAllowed": true,
+      "duplicateEmailsAllowed": false,
+      "resetPasswordAllowed": false,
+      "editUsernameAllowed": false,
+      "bruteForceProtected": true,
+      "roles": {
+        "realm": [
+          {
+            "name": "ADMIN",
+            "description": "Full platform administration including rules, policies, users, and API keys"
+          },
+          {
+            "name": "OPERATOR",
+            "description": "On-call responder who can acknowledge, resolve, and annotate incidents"
+          },
+          {
+            "name": "VIEWER",
+            "description": "Read-only access to incidents, notifications, and audit timelines"
+          }
+        ]
+      },
+      "clients": [
+        {
+          "clientId": "pulseops-api",
+          "name": "PulseOps Backend & Gateway API",
+          "enabled": true,
+          "protocol": "openid-connect",
+          "publicClient": false,
+          "secret": "pulseops-dev-secret",
+          "standardFlowEnabled": true,
+          "implicitFlowEnabled": false,
+          "directAccessGrantsEnabled": true,
+          "serviceAccountsEnabled": false,
+          "redirectUris": [
+            "http://localhost:3000/*",
+            "http://localhost:8080/*"
+          ],
+          "webOrigins": [
+            "http://localhost:3000",
+            "http://localhost:8080"
+          ],
+          "attributes": {
+            "access.token.lifespan": "3600"
+          },
+          "defaultClientScopes": [
+            "web-origins",
+            "acr",
+            "profile",
+            "roles",
+            "email"
+          ]
+        },
+        {
+          "clientId": "pulseops-console",
+          "name": "PulseOps Next.js Operator Console",
+          "enabled": true,
+          "protocol": "openid-connect",
+          "publicClient": true,
+          "standardFlowEnabled": true,
+          "implicitFlowEnabled": false,
+          "directAccessGrantsEnabled": true,
+          "redirectUris": [
+            "http://localhost:3000/*"
+          ],
+          "webOrigins": [
+            "http://localhost:3000"
+          ],
+          "attributes": {
+            "pkce.code.challenge.method": "S256",
+            "access.token.lifespan": "3600"
+          },
+          "defaultClientScopes": [
+            "web-origins",
+            "acr",
+            "profile",
+            "roles",
+            "email"
+          ]
+        }
+      ],
+      "users": [
+        {
+          "username": "admin@pulseops.io",
+          "email": "admin@pulseops.io",
+          "firstName": "Arjun",
+          "lastName": "Admin",
+          "enabled": true,
+          "emailVerified": true,
+          "credentials": [
+            {
+              "type": "password",
+              "value": "admin123",
+              "temporary": false
+            }
+          ],
+          "realmRoles": [
+            "ADMIN",
+            "OPERATOR"
+          ]
+        },
+        {
+          "username": "operator@pulseops.io",
+          "email": "operator@pulseops.io",
+          "firstName": "Rajan",
+          "lastName": "Operator",
+          "enabled": true,
+          "emailVerified": true,
+          "credentials": [
+            {
+              "type": "password",
+              "value": "operator123",
+              "temporary": false
+            }
+          ],
+          "realmRoles": [
+            "OPERATOR"
+          ]
+        },
+        {
+          "username": "viewer@pulseops.io",
+          "email": "viewer@pulseops.io",
+          "firstName": "Priya",
+          "lastName": "Viewer",
+          "enabled": true,
+          "emailVerified": true,
+          "credentials": [
+            {
+              "type": "password",
+              "value": "viewer123",
+              "temporary": false
+            }
+          ],
+          "realmRoles": [
+            "VIEWER"
+          ]
+        }
+      ]
+    }
