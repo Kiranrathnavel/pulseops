@@ -1,0 +1,65 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: rule-engine-kafka-scaler
+  namespace: pulseops
+spec:
+  scaleTargetRef:
+    name: rule-engine-service
+  pollingInterval: 15
+  cooldownPeriod: 60
+  minReplicaCount: 1
+  maxReplicaCount: 5
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.pulseops.svc.cluster.local:9092
+        consumerGroup: rule-engine-cg
+        topic: alert.raw
+        lagThreshold: "100"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: incident-lifecycle-kafka-scaler
+  namespace: pulseops
+spec:
+  scaleTargetRef:
+    name: incident-lifecycle-service
+  pollingInterval: 15
+  cooldownPeriod: 60
+  minReplicaCount: 1
+  maxReplicaCount: 5
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.pulseops.svc.cluster.local:9092
+        consumerGroup: incident-lifecycle-cg
+        topic: alert.evaluated
+        lagThreshold: "100"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: notification-dispatch-kafka-scaler
+  namespace: pulseops
+spec:
+  scaleTargetRef:
+    name: notification-dispatch-service
+  pollingInterval: 15
+  cooldownPeriod: 60
+  minReplicaCount: 1
+  maxReplicaCount: 5
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.pulseops.svc.cluster.local:9092
+        consumerGroup: notification-cg
+        topic: incident.created
+        lagThreshold: "50"
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.pulseops.svc.cluster.local:9092
+        consumerGroup: notification-cg
+        topic: escalation.triggered
+        lagThreshold: "50"
