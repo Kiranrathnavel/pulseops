@@ -3,6 +3,7 @@ package io.pulseops.audit.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.pulseops.audit.api.dto.AuditEventResponse;
+import io.pulseops.audit.config.AuditJsonConfig;
 import io.pulseops.audit.domain.AuditEventEntity;
 import io.pulseops.audit.repository.AuditEventRepository;
 import jakarta.persistence.criteria.Predicate;
@@ -18,7 +19,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -67,7 +67,7 @@ public class AuditLedgerService {
         UUID incidentId = parseUuid(nullableText(payloadNode, "incident_id"));
         String alertFingerprint = nullableText(payloadNode, "alert_fingerprint");
         // Convert JsonNode deterministically into standard JDK collections to isolate persistence from SPI Jackson modules.
-        Map<String, Object> envelopeMap = toJavaMap(root);
+        Map<String, Object> envelopeMap = AuditJsonConfig.toJavaMap(root);
 
         try {
             auditRepository.save(AuditEventEntity.create(
@@ -148,33 +148,6 @@ public class AuditLedgerService {
         } catch (IllegalArgumentException ex) {
             return null;
         }
-    }
-
-    private Map<String, Object> toJavaMap(JsonNode node) {
-        Map<String, Object> map = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> map.put(entry.getKey(), toJavaValue(entry.getValue())));
-        return map;
-    }
-
-    private Object toJavaValue(JsonNode node) {
-        if (node == null || node.isNull()) {
-            return null;
-        }
-        if (node.isObject()) {
-            return toJavaMap(node);
-        }
-        if (node.isArray()) {
-            List<Object> list = new ArrayList<>(node.size());
-            node.forEach(item -> list.add(toJavaValue(item)));
-            return list;
-        }
-        if (node.isBoolean()) {
-            return node.booleanValue();
-        }
-        if (node.isNumber()) {
-            return node.numberValue();
-        }
-        return node.asText();
     }
 
     private AuditEventResponse toResponse(AuditEventEntity entity) {

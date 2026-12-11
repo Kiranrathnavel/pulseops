@@ -3,11 +3,14 @@ package io.pulseops.audit.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.pulseops.audit.config.AuditJsonConfig;
 import io.pulseops.audit.domain.AuditEventEntity;
 import io.pulseops.audit.repository.AuditEventRepository;
 import io.pulseops.common.domain.AlertSeverity;
 import io.pulseops.common.events.AlertReceivedEvent;
 import io.pulseops.common.events.EventEnvelope;
+import org.hibernate.type.descriptor.java.JavaType;
+import org.hibernate.type.format.FormatMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -129,5 +132,16 @@ class AuditLedgerServiceTest {
         String roundTripped = mapper.writeValueAsString(saved.getPayload());
         assertThat(roundTripped).contains("\"source\":\"prometheus\"");
         assertThat(roundTripped).doesNotContain("traversable_again");
+
+        FormatMapper safeMapper = AuditJsonConfig.createSafeFormatMapper(mapper);
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        JavaType<Map<String, Object>> mapJavaType = org.mockito.Mockito.mock(JavaType.class);
+        when((Class) mapJavaType.getJavaTypeClass()).thenReturn(Map.class);
+        String hibernateJson = safeMapper.toString(saved.getPayload(), mapJavaType, null);
+        Map<String, Object> reloaded = safeMapper.fromString(hibernateJson, mapJavaType, null);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> reloadedInner = (Map<String, Object>) reloaded.get("payload");
+        assertThat(reloadedInner).isInstanceOf(java.util.LinkedHashMap.class);
+        assertThat(reloadedInner).containsEntry("source", "prometheus");
     }
 }
