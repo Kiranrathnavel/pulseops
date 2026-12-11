@@ -98,9 +98,14 @@ class AuditLedgerServiceTest {
     @SuppressWarnings("unchecked")
     void preservesNestedSourceInStoredEnvelopePayload() throws Exception {
         ObjectMapper mapper = new ObjectMapper()
-                .registerModule(new JavaTimeModule())
+                .findAndRegisterModules()
                 .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
         mapper.configure(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, false);
+        AuditLedgerService scalaAwareService = new AuditLedgerService(
+                auditRepository,
+                mapper,
+                Clock.fixed(Instant.parse("2026-11-28T15:00:00Z"), ZoneOffset.UTC)
+        );
         Instant t0 = Instant.parse("2026-11-29T12:00:10Z");
         String json = mapper.writeValueAsString(EventEnvelope.of(
                 "replay-prom-1",
@@ -113,7 +118,7 @@ class AuditLedgerServiceTest {
         ));
         when(auditRepository.existsByTopicAndEventId("alert.raw", "replay-prom-1")).thenReturn(false);
 
-        service.recordEvent("alert.raw", json);
+        scalaAwareService.recordEvent("alert.raw", json);
 
         ArgumentCaptor<AuditEventEntity> captor = ArgumentCaptor.forClass(AuditEventEntity.class);
         verify(auditRepository).save(captor.capture());
@@ -121,5 +126,8 @@ class AuditLedgerServiceTest {
         assertThat(saved.getOccurredAt()).isEqualTo(t0);
         Map<String, Object> innerPayload = (Map<String, Object>) saved.getPayload().get("payload");
         assertThat(innerPayload).containsEntry("source", "prometheus");
+        String roundTripped = mapper.writeValueAsString(saved.getPayload());
+        assertThat(roundTripped).contains("\"source\":\"prometheus\"");
+        assertThat(roundTripped).doesNotContain("traversable_again");
     }
 }

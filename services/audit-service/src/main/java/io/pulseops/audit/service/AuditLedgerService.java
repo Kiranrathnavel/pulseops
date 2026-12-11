@@ -1,6 +1,5 @@
 package io.pulseops.audit.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.pulseops.audit.api.dto.AuditEventResponse;
@@ -19,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -26,8 +26,6 @@ import java.util.UUID;
 @Service
 @Slf4j
 public class AuditLedgerService {
-
-    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final AuditEventRepository auditRepository;
     private final ObjectMapper objectMapper;
@@ -68,7 +66,8 @@ public class AuditLedgerService {
         JsonNode payloadNode = root.get("payload");
         UUID incidentId = parseUuid(nullableText(payloadNode, "incident_id"));
         String alertFingerprint = nullableText(payloadNode, "alert_fingerprint");
-        Map<String, Object> envelopeMap = objectMapper.convertValue(root, MAP_TYPE);
+        // Convert JsonNode deterministically into standard JDK collections to isolate persistence from SPI Jackson modules.
+        Map<String, Object> envelopeMap = toJavaMap(root);
 
         try {
             auditRepository.save(AuditEventEntity.create(
@@ -149,6 +148,33 @@ public class AuditLedgerService {
         } catch (IllegalArgumentException ex) {
             return null;
         }
+    }
+
+    private Map<String, Object> toJavaMap(JsonNode node) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        node.fields().forEachRemaining(entry -> map.put(entry.getKey(), toJavaValue(entry.getValue())));
+        return map;
+    }
+
+    private Object toJavaValue(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isObject()) {
+            return toJavaMap(node);
+        }
+        if (node.isArray()) {
+            List<Object> list = new ArrayList<>(node.size());
+            node.forEach(item -> list.add(toJavaValue(item)));
+            return list;
+        }
+        if (node.isBoolean()) {
+            return node.booleanValue();
+        }
+        if (node.isNumber()) {
+            return node.numberValue();
+        }
+        return node.asText();
     }
 
     private AuditEventResponse toResponse(AuditEventEntity entity) {
