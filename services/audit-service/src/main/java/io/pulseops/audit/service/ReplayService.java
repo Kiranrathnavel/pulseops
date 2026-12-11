@@ -12,6 +12,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -178,13 +179,14 @@ public class ReplayService {
         int page = 0;
         int maxScannedPages = Math.max(20, (maxEventsPerRequest * 10) / PAGE_BATCH_SIZE);
 
+        Sort chronologicalSort = Sort.by(Sort.Order.asc("occurredAt"), Sort.Order.asc("recordedAt"));
+
         while (page < maxScannedPages) {
-            List<AuditEventEntity> slice = auditRepository
-                    .findByOccurredAtGreaterThanEqualAndOccurredAtLessThanEqualOrderByOccurredAtAscRecordedAtAsc(
-                            startTime,
-                            endTime,
-                            PageRequest.of(page, PAGE_BATCH_SIZE)
-                    );
+            List<AuditEventEntity> slice = auditRepository.findWindowForReplay(
+                    startTime,
+                    endTime,
+                    PageRequest.of(page, PAGE_BATCH_SIZE, chronologicalSort)
+            );
             if (slice.isEmpty()) {
                 break;
             }

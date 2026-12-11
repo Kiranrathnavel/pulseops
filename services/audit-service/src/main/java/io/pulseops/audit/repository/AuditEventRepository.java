@@ -26,9 +26,10 @@ public interface AuditEventRepository extends JpaRepository<AuditEventEntity, UU
             Collection<String> traceIds
     );
 
-    List<AuditEventEntity> findByOccurredAtGreaterThanEqualAndOccurredAtLessThanEqualOrderByOccurredAtAscRecordedAtAsc(
-            Instant startTime,
-            Instant endTime,
+    @Query("SELECT e FROM AuditEventEntity e WHERE e.occurredAt >= :startTime AND e.occurredAt <= :endTime")
+    List<AuditEventEntity> findWindowForReplay(
+            @Param("startTime") Instant startTime,
+            @Param("endTime") Instant endTime,
             Pageable pageable
     );
 }

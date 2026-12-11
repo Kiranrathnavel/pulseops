@@ -62,8 +62,7 @@ class ReplayServiceTest {
                 Map.of("event_id", "evt-2", "payload", Map.of("source", "datadog"))
         );
 
-        when(auditRepository.findByOccurredAtGreaterThanEqualAndOccurredAtLessThanEqualOrderByOccurredAtAscRecordedAtAsc(
-                any(), any(), any()))
+        when(auditRepository.findWindowForReplay(any(), any(), any()))
                 .thenReturn(List.of(promEvent, datadogEvent));
 
         ReplayResponse response = replayService.replayEvents(
@@ -96,8 +95,7 @@ class ReplayServiceTest {
                 Map.of("event_id", "evt-r", "payload", Map.of("source", "prometheus"))
         );
 
-        when(auditRepository.findByOccurredAtGreaterThanEqualAndOccurredAtLessThanEqualOrderByOccurredAtAscRecordedAtAsc(
-                any(), any(), any()))
+        when(auditRepository.findWindowForReplay(any(), any(), any()))
                 .thenReturn(List.of(alertEvent, alreadyReplayTopic));
         when(kafkaTemplate.send(any(ProducerRecord.class)))
                 .thenReturn(CompletableFuture.completedFuture((SendResult<String, String>) null));

@@ -49,6 +49,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -190,6 +191,8 @@ class AuditIntegrationTest {
                             .header(GatewaySecurityHeaders.HEADER_ROLES, "VIEWER"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.content[?(@.event_id == '" + promEventId + "')]", hasSize(1)))
+                    .andExpect(jsonPath("$.content[?(@.event_id == '" + promEventId + "')].occurred_at", contains("2026-11-29T12:00:10Z")))
+                    .andExpect(jsonPath("$.content[?(@.event_id == '" + promEventId + "')].payload.payload.source", contains("prometheus")))
                     .andExpect(jsonPath("$.content[?(@.event_id == 'replay-dd-1')]", hasSize(1)));
         });
 
