@@ -49,6 +49,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -188,7 +189,8 @@ class AuditIntegrationTest {
                             .header(GatewaySecurityHeaders.HEADER_USER_ID, "viewer@pulseops.io")
                             .header(GatewaySecurityHeaders.HEADER_ROLES, "VIEWER"))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.content[?(@.event_id == '" + promEventId + "')]").exists());
+                    .andExpect(jsonPath("$.content[?(@.event_id == '" + promEventId + "')]", hasSize(1)))
+                    .andExpect(jsonPath("$.content[?(@.event_id == 'replay-dd-1')]", hasSize(1)));
         });
 
         String dryRunPayload = String.format(
