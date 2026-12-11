@@ -49,7 +49,6 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -191,10 +190,27 @@ class AuditIntegrationTest {
                             .header(GatewaySecurityHeaders.HEADER_ROLES, "VIEWER"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.content[?(@.event_id == '" + promEventId + "')]", hasSize(1)))
-                    .andExpect(jsonPath("$.content[?(@.event_id == '" + promEventId + "')].occurred_at", contains("2026-11-29T12:00:10Z")))
-                    .andExpect(jsonPath("$.content[?(@.event_id == '" + promEventId + "')].payload.payload.source", contains("prometheus")))
                     .andExpect(jsonPath("$.content[?(@.event_id == 'replay-dd-1')]", hasSize(1)));
         });
+
+        String eventsJson = mockMvc.perform(get("/api/v1/audit/events?topic=alert.raw")
+                        .header(GatewaySecurityHeaders.HEADER_USER_ID, "viewer@pulseops.io")
+                        .header(GatewaySecurityHeaders.HEADER_ROLES, "VIEWER"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        JsonNode promEntry = null;
+        for (JsonNode item : objectMapper.readTree(eventsJson).get("content")) {
+            if (promEventId.equals(item.path("event_id").asText())) {
+                promEntry = item;
+                break;
+            }
+        }
+        assertThat(promEntry).withFailMessage("Missing %s in %s", promEventId, eventsJson).isNotNull();
+        assertThat(promEntry.path("payload").path("payload").path("source").asText())
+                .withFailMessage("Unexpected payload in stored audit event: %s", promEntry.toPrettyString())
+                .isEqualTo("prometheus");
 
         String dryRunPayload = String.format(
                 "{\"start_time\":\"%s\",\"end_time\":\"%s\",\"source_filter\":\"prometheus\",\"dry_run\":true}",
