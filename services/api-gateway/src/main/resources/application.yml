@@ -1,9 +1,12 @@
 server:
   port: ${SERVER_PORT:8080}
+  shutdown: graceful
 
 spring:
   application:
     name: api-gateway
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
   reactor:
     context-propagation: auto
   jackson:
@@ -21,7 +24,7 @@ spring:
         webflux:
           routes:
             - id: alert-ingestion-alerts
-              uri: lb://alert-ingestion-service
+              uri: ${ALERT_INGESTION_URI:lb://alert-ingestion-service}
               predicates:
                 - Path=/api/v1/alerts/**
               filters:
@@ -34,7 +37,7 @@ spring:
                       - "503"
                       - "504"
             - id: alert-ingestion-api-keys
-              uri: lb://alert-ingestion-service
+              uri: ${ALERT_INGESTION_URI:lb://alert-ingestion-service}
               predicates:
                 - Path=/api/v1/api-keys/**
               filters:
@@ -47,7 +50,7 @@ spring:
                       - "503"
                       - "504"
             - id: rule-engine
-              uri: lb://rule-engine-service
+              uri: ${RULE_ENGINE_URI:lb://rule-engine-service}
               predicates:
                 - Path=/api/v1/rules/**
               filters:
@@ -60,7 +63,7 @@ spring:
                       - "503"
                       - "504"
             - id: incident-lifecycle
-              uri: lb://incident-lifecycle-service
+              uri: ${INCIDENT_LIFECYCLE_URI:lb://incident-lifecycle-service}
               predicates:
                 - Path=/api/v1/incidents/**
               filters:
@@ -73,7 +76,7 @@ spring:
                       - "503"
                       - "504"
             - id: escalation-policies
-              uri: lb://escalation-service
+              uri: ${ESCALATION_URI:lb://escalation-service}
               predicates:
                 - Path=/api/v1/escalation-policies/**,/api/v1/teams/**,/api/v1/users/**
               filters:
@@ -86,7 +89,7 @@ spring:
                       - "503"
                       - "504"
             - id: notification-dispatch
-              uri: lb://notification-dispatch-service
+              uri: ${NOTIFICATION_DISPATCH_URI:lb://notification-dispatch-service}
               predicates:
                 - Path=/api/v1/notifications/**
               filters:
@@ -99,9 +102,9 @@ spring:
                       - "503"
                       - "504"
             - id: audit-service
-              uri: lb://audit-service
+              uri: ${AUDIT_SERVICE_URI:lb://audit-service}
               predicates:
-                - Path=/api/v1/audit/**
+                - Path=/api/v1/audit/**,/api/v1/replay/**
               filters:
                 - name: CircuitBreaker
                   args:
@@ -112,7 +115,7 @@ spring:
                       - "503"
                       - "504"
             - id: webhook-rewrite-alerts
-              uri: lb://alert-ingestion-service
+              uri: ${ALERT_INGESTION_URI:lb://alert-ingestion-service}
               predicates:
                 - Path=/webhooks/v1/alerts/**
               filters:
@@ -128,6 +131,7 @@ spring:
 
 eureka:
   client:
+    enabled: ${EUREKA_ENABLED:true}
     registry-fetch-interval-seconds: 5
     service-url:
       defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
@@ -157,6 +161,9 @@ management:
       show-details: when_authorized
       probes:
         enabled: true
+      group:
+        readiness:
+          include: readinessState
     info:
       access: read-only
     prometheus:

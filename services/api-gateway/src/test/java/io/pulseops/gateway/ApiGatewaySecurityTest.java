@@ -174,6 +174,19 @@ class ApiGatewaySecurityTest {
                     .jsonPath("$.path").isEqualTo(routePath)
                     .jsonPath("$.roles").isEqualTo("VIEWER");
         }
+
+        webTestClient.mutateWith(mockJwt()
+                        .jwt(jwt -> jwt.subject("admin@pulseops.io"))
+                        .authorities(new SimpleGrantedAuthority("ROLE_ADMIN")))
+                .post().uri("/api/v1/replay")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue("{\"start_time\":\"2026-12-01T10:00:00Z\",\"end_time\":\"2026-12-01T11:00:00Z\"}")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.path").isEqualTo("/api/v1/replay")
+                .jsonPath("$.user_id").isEqualTo("admin@pulseops.io")
+                .jsonPath("$.roles").isEqualTo("ADMIN");
     }
 
     @Test

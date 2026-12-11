@@ -15,10 +15,16 @@ import io.pulseops.common.events.IncidentStateChangedEvent;
 import io.pulseops.common.events.KafkaTopics;
 import io.pulseops.common.events.NotificationDispatchedEvent;
 import io.pulseops.common.events.NotificationFailedDlqEvent;
+import io.pulseops.audit.service.ReplayService;
 import io.pulseops.common.security.GatewaySecurityHeaders;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
@@ -26,6 +32,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -34,13 +41,16 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -143,6 +153,111 @@ class AuditIntegrationTest {
                         .header(GatewaySecurityHeaders.HEADER_ROLES, "VIEWER"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content.length()").value(0));
+    }
+
+    @Test
+    void replaysFilteredWindowToIsolatedReplayTopicWithoutLiveNotificationSideEffects() throws Exception {
+        Instant windowStart = Instant.parse("2026-11-29T12:00:00Z");
+        Instant windowEnd = Instant.parse("2026-11-29T12:10:00Z");
+        String promFingerprint = "p".repeat(64);
+        String ddFingerprint = "d".repeat(64);
+        String promEventId = "replay-prom-1";
+
+        try (KafkaProducer<String, String> producer = new KafkaProducer<>(Map.of(
+                ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers(),
+                ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName(),
+                ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName()
+        ))) {
+            send(producer, KafkaTopics.ALERT_RAW, promFingerprint, EventEnvelope.of(
+                    promEventId, AlertReceivedEvent.EVENT_TYPE, windowStart.plusSeconds(10), windowStart.plusSeconds(10),
+                    "trace-replay-prom",
+                    new AlertReceivedEvent(UUID.randomUUID(), promEventId, windowStart.plusSeconds(10),
+                            windowStart.plusSeconds(10), "prometheus", "HighCpu", AlertSeverity.CRITICAL,
+                            promFingerprint, Map.of(), Map.of())));
+
+            send(producer, KafkaTopics.ALERT_RAW, ddFingerprint, EventEnvelope.of(
+                    "replay-dd-1", AlertReceivedEvent.EVENT_TYPE, windowStart.plusSeconds(20), windowStart.plusSeconds(20),
+                    "trace-replay-dd",
+                    new AlertReceivedEvent(UUID.randomUUID(), "replay-dd-1", windowStart.plusSeconds(20),
+                            windowStart.plusSeconds(20), "datadog", "DiskFull", AlertSeverity.HIGH,
+                            ddFingerprint, Map.of(), Map.of())));
+        }
+
+        Awaitility.await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+            mockMvc.perform(get("/api/v1/audit/events?topic=alert.raw")
+                            .header(GatewaySecurityHeaders.HEADER_USER_ID, "viewer@pulseops.io")
+                            .header(GatewaySecurityHeaders.HEADER_ROLES, "VIEWER"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[?(@.event_id == '" + promEventId + "')]").exists());
+        });
+
+        String dryRunPayload = String.format(
+                "{\"start_time\":\"%s\",\"end_time\":\"%s\",\"source_filter\":\"prometheus\",\"dry_run\":true}",
+                windowStart, windowEnd);
+
+        mockMvc.perform(post("/api/v1/replay")
+                        .header(GatewaySecurityHeaders.HEADER_USER_ID, "operator@pulseops.io")
+                        .header(GatewaySecurityHeaders.HEADER_ROLES, "OPERATOR")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(dryRunPayload))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/replay")
+                        .header(GatewaySecurityHeaders.HEADER_USER_ID, "admin@pulseops.io")
+                        .header(GatewaySecurityHeaders.HEADER_ROLES, "ADMIN")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(dryRunPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.matched_events").value(1))
+                .andExpect(jsonPath("$.published_events").value(0))
+                .andExpect(jsonPath("$.dry_run").value(true))
+                .andExpect(jsonPath("$.notification_dispatch_disabled").value(true));
+
+        String executePayload = String.format(
+                "{\"start_time\":\"%s\",\"end_time\":\"%s\",\"source_filter\":\"prometheus\",\"dry_run\":false}",
+                windowStart, windowEnd);
+
+        mockMvc.perform(post("/api/v1/replay")
+                        .header(GatewaySecurityHeaders.HEADER_USER_ID, "admin@pulseops.io")
+                        .header(GatewaySecurityHeaders.HEADER_ROLES, "ADMIN")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(executePayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.matched_events").value(1))
+                .andExpect(jsonPath("$.published_events").value(1))
+                .andExpect(jsonPath("$.dry_run").value(false))
+                .andExpect(jsonPath("$.notification_dispatch_disabled").value(true))
+                .andExpect(jsonPath("$.replay_topics[0]").value("replay.alert.raw"));
+
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers(),
+                ConsumerConfig.GROUP_ID_CONFIG, "replay-verifier-" + UUID.randomUUID(),
+                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
+                ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName(),
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName()
+        ))) {
+            consumer.subscribe(List.of("replay.alert.raw"));
+            ConsumerRecord<String, String> replayed = Awaitility.await()
+                    .atMost(Duration.ofSeconds(10))
+                    .until(() -> {
+                        ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(300));
+                        for (ConsumerRecord<String, String> r : records) {
+                            if (r.value().contains(promEventId)) {
+                                return r;
+                            }
+                        }
+                        return null;
+                    }, record -> record != null);
+
+            assertThat(replayed.topic()).isEqualTo("replay.alert.raw");
+            assertThat(new String(
+                    replayed.headers().lastHeader(ReplayService.HEADER_REPLAY).value(), StandardCharsets.UTF_8))
+                    .isEqualTo("true");
+            assertThat(new String(
+                    replayed.headers().lastHeader(ReplayService.HEADER_NOTIFICATION_SIDE_EFFECTS).value(),
+                    StandardCharsets.UTF_8))
+                    .isEqualTo("disabled");
+        }
     }
 
     private void send(KafkaProducer<String, String> producer, String topic, String key, Object envelope) throws Exception {

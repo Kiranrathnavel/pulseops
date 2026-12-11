@@ -1,9 +1,12 @@
 server:
   port: ${SERVER_PORT:8086}
+  shutdown: graceful
 
 spring:
   application:
     name: audit-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/audit_db}
     username: ${SPRING_DATASOURCE_USERNAME:pulseops}
@@ -37,9 +40,14 @@ spring:
 pulseops:
   outbox:
     enabled: false
+  replay:
+    enabled: ${REPLAY_ENABLED:true}
+    notification-side-effects-enabled: ${REPLAY_NOTIFICATION_SIDE_EFFECTS_ENABLED:false}
+    max-events-per-request: ${REPLAY_MAX_EVENTS:1000}
 
 eureka:
   client:
+    enabled: ${EUREKA_ENABLED:true}
     registry-fetch-interval-seconds: 5
     service-url:
       defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
@@ -60,6 +68,9 @@ management:
       show-details: when_authorized
       probes:
         enabled: true
+      group:
+        readiness:
+          include: readinessState,db
     info:
       access: read-only
     prometheus:
