@@ -61,7 +61,7 @@ flowchart LR
 | `services/incident-lifecycle-service` | `8083` | Implemented | Redis `SETNX` dedup, incident state machine, auto-close worker, escalation & domain events |
 | `services/escalation-service` | `8084` | Implemented | On-call directory, escalation policies, durable PostgreSQL `SKIP LOCKED` job workers |
 | `services/notification-dispatch-service` | `8085` | Implemented | Email (SMTP/MailHog) + Slack dispatch, exponential backoff retries, attempt log, DLQ |
-| `services/audit-service` | `8086` | Implemented | Append-only JSONB event ledger & incident timeline query API |
+| `services/audit-service` | `8086` | Implemented | Append-only JSONB event ledger, incident timelines, and topic-isolated Safe Replay API (`/api/v1/replay`) |
 | `ops-console` | `3000` | Implemented | Next.js operator dashboard (Keycloak PKCE auth, incident triage, audit timeline, rule/policy admin) |
 
 ## Prerequisites
@@ -105,7 +105,7 @@ OTEL_TRACING_EXPORT_ENABLED=true docker compose --profile app --profile observab
 | Operator Console | `http://localhost:3000` | Next.js triage dashboard, audit timelines, rules, escalations, and webhook simulator |
 | Grafana (`otel-lgtm`) | `http://localhost:3001` | Pre-provisioned `PulseOps Platform Overview` dashboard, Loki logs, Tempo traces (`--profile observability`) |
 | Prometheus | `http://localhost:9091` | Scrapes `/actuator/prometheus` across all 8 Java services + evaluates `monitoring/alerts/pulseops-rules.yml` |
-| API Gateway | `http://localhost:8080` | Unified API entry point (`/api/v1/alerts`, `/api/v1/rules`, `/api/v1/incidents`, `/api/v1/escalation-policies`, `/api/v1/teams`, `/api/v1/users`, `/api/v1/notifications`, `/api/v1/audit`, `/webhooks/v1/alerts`) |
+| API Gateway | `http://localhost:8080` | Unified API entry point (`/api/v1/alerts`, `/api/v1/rules`, `/api/v1/incidents`, `/api/v1/escalation-policies`, `/api/v1/teams`, `/api/v1/users`, `/api/v1/notifications`, `/api/v1/audit`, `/api/v1/replay`, `/webhooks/v1/alerts`) |
 | Eureka Dashboard | `http://localhost:8761` | Registered microservice instances |
 | Keycloak | `http://localhost:9090` | OIDC realm (`pulseops`) and token issuer |
 | MailHog Web UI | `http://localhost:8025` | Local email inbox inspecting SMTP notifications (SMTP port `1025`) |
@@ -135,3 +135,38 @@ Inspect exposed Prometheus custom counters directly on any service (e.g. `alert-
 ```bash
 docker compose exec alert-ingestion-service wget -qO- http://localhost:8081/actuator/prometheus | grep pulseops_
 ```
+
+## Kubernetes, Helm & Autoscaling
+
+PulseOps ships both plain Kustomize manifests ([`k8s/`](k8s)) and a parameterized Helm 3 chart ([`helm/pulseops/`](helm/pulseops)) running in a `restricted` Pod Security namespace with native Kubernetes DNS (`EUREKA_ENABLED=false`), `NetworkPolicy` default-deny segmentation, graceful shutdown, and KEDA Kafka consumer-lag autoscaling ([`k8s/keda/`](k8s/keda)).
+
+```bash
+# Validate Kustomize manifests offline
+make k8s-validate
+
+# Deploy core stack with Helm (dev overlay) or Kustomize
+make helm-up
+# or, after creating pulseops-secrets from k8s/base/02-secrets.yaml.example:
+make k8s-up && make keda-up
+
+# Run the 5,000 alerts/min k6 burst load test against API Gateway
+export K6_API_KEY="<your-api-key>"
+make load-test
+```
+
+## Safe Event Replay API
+
+Administrators (`ADMIN` role) can preview (`dry_run=true`) or republish historical audit windows (`start_time`, `end_time`, optional `source_filter`) onto isolated `replay.<topic>` topics without triggering live email or Slack notifications (`X-PulseOps-Notification-Side-Effects: disabled`):
+
+```bash
+curl -X POST http://localhost:8080/api/v1/replay \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"start_time":"2026-12-01T00:00:00Z","end_time":"2026-12-01T01:00:00Z","source_filter":"prometheus","dry_run":true}'
+```
+
+## Documentation & CI/CD
+
+- **Architecture & Decisions**: [Architecture Reference](docs/architecture.md), [Saga Flow & Recovery](docs/saga-flow.md), [KEDA Scaling Demo](docs/scaling-demo.md), and [ADRs 001–010](docs/adr/ADR-001.md)
+- **API Testing**: [Postman Collection](docs/postman/pulseops.postman_collection.json)
+- **Changelog & Releases**: [CHANGELOG.md](CHANGELOG.md), [CI Workflow](.github/workflows/ci.yml), [GHCR Release Workflow](.github/workflows/release.yml), and [Kubernetes Deploy Workflow](.github/workflows/deploy.yml)

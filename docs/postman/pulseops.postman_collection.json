@@ -1,0 +1,319 @@
+{
+  "info": {
+    "_postman_id": "a7c1d6b8-8d91-4e6a-9870-8c34c910a101",
+    "name": "PulseOps Incident Management API",
+    "description": "End-to-end API collection for PulseOps through API Gateway (:8080) with Keycloak OIDC token retrieval, webhook ingestion, rules, incidents, escalations, notifications, audit timeline, and safe replay.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "gatewayUrl", "value": "http://localhost:8080" },
+    { "key": "keycloakUrl", "value": "http://localhost:9090" },
+    { "key": "accessToken", "value": "" },
+    { "key": "apiKey", "value": "" },
+    { "key": "incidentId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "01 Auth & Gateway",
+      "item": [
+        {
+          "name": "Get Keycloak Admin Access Token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body.access_token) {",
+                  "  pm.collectionVariables.set('accessToken', body.access_token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/x-www-form-urlencoded" }
+            ],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                { "key": "grant_type", "value": "password", "type": "text" },
+                { "key": "client_id", "value": "pulseops-console", "type": "text" },
+                { "key": "username", "value": "admin@pulseops.io", "type": "text" },
+                { "key": "password", "value": "admin123", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{keycloakUrl}}/realms/pulseops/protocol/openid-connect/token",
+              "host": ["{{keycloakUrl}}"],
+              "path": ["realms", "pulseops", "protocol", "openid-connect", "token"]
+            }
+          }
+        },
+        {
+          "name": "Gateway Health Check",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{gatewayUrl}}/actuator/health",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["actuator", "health"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 API Keys & Webhook Ingestion",
+      "item": [
+        {
+          "name": "Create Webhook API Key (ADMIN)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body.raw_key) {",
+                  "  pm.collectionVariables.set('apiKey', body.raw_key);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"prometheus-primary\"\n}"
+            },
+            "url": {
+              "raw": "{{gatewayUrl}}/api/v1/api-keys",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["api", "v1", "api-keys"]
+            }
+          }
+        },
+        {
+          "name": "Ingest Alert via Webhook (API Key)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-PulseOps-Api-Key", "value": "{{apiKey}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": \"evt-{{$timestamp}}\",\n  \"occurred_at\": \"2026-12-01T10:00:00Z\",\n  \"source\": \"prometheus\",\n  \"alert_name\": \"HighErrorRateCheckout\",\n  \"severity\": \"CRITICAL\",\n  \"labels\": {\n    \"service\": \"checkout-api\",\n    \"env\": \"prod\"\n  },\n  \"payload\": {\n    \"summary\": \"HTTP 5xx rate exceeded 5%\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{gatewayUrl}}/webhooks/v1/alerts",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["webhooks", "v1", "alerts"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 Rules & Escalation Policies",
+      "item": [
+        {
+          "name": "Create Routing Rule (ADMIN)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Critical Production P1\",\n  \"rank\": 1,\n  \"scope\": \"global\",\n  \"source_pattern\": \"prometheus\",\n  \"severity_pattern\": \"CRITICAL\",\n  \"label_conditions\": {\n    \"env\": \"prod\"\n  },\n  \"priority_mapping\": \"P1\",\n  \"dedup_window_seconds\": 300,\n  \"active\": true\n}"
+            },
+            "url": {
+              "raw": "{{gatewayUrl}}/api/v1/rules",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["api", "v1", "rules"]
+            }
+          }
+        },
+        {
+          "name": "Create On-Call User (ADMIN)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"sre-oncall-1\",\n  \"email\": \"oncall-primary@pulseops.local\",\n  \"display_name\": \"Primary SRE\"\n}"
+            },
+            "url": {
+              "raw": "{{gatewayUrl}}/api/v1/users",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["api", "v1", "users"]
+            }
+          }
+        },
+        {
+          "name": "List Escalation Policies",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{gatewayUrl}}/api/v1/escalation-policies?page=0&size=20",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["api", "v1", "escalation-policies"],
+              "query": [
+                { "key": "page", "value": "0" },
+                { "key": "size", "value": "20" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 Incidents & Notifications",
+      "item": [
+        {
+          "name": "List Incidents",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body.content && body.content.length > 0) {",
+                  "  pm.collectionVariables.set('incidentId', body.content[0].id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{gatewayUrl}}/api/v1/incidents?page=0&size=20",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["api", "v1", "incidents"],
+              "query": [
+                { "key": "page", "value": "0" },
+                { "key": "size", "value": "20" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Acknowledge Incident",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ACKNOWLEDGED\",\n  \"note\": \"Investigating database pool saturation\"\n}"
+            },
+            "url": {
+              "raw": "{{gatewayUrl}}/api/v1/incidents/{{incidentId}}",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["api", "v1", "incidents", "{{incidentId}}"]
+            }
+          }
+        },
+        {
+          "name": "List Dispatched Notifications",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{gatewayUrl}}/api/v1/notifications?page=0&size=20",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["api", "v1", "notifications"],
+              "query": [
+                { "key": "page", "value": "0" },
+                { "key": "size", "value": "20" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 Audit & Safe Replay",
+      "item": [
+        {
+          "name": "Get Incident Audit Timeline",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{gatewayUrl}}/api/v1/audit/incidents/{{incidentId}}/timeline",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["api", "v1", "audit", "incidents", "{{incidentId}}", "timeline"]
+            }
+          }
+        },
+        {
+          "name": "Safe Replay Dry-Run (ADMIN)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start_time\": \"2026-12-01T00:00:00Z\",\n  \"end_time\": \"2026-12-01T23:59:59Z\",\n  \"source_filter\": \"prometheus\",\n  \"dry_run\": true\n}"
+            },
+            "url": {
+              "raw": "{{gatewayUrl}}/api/v1/replay",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["api", "v1", "replay"]
+            }
+          }
+        },
+        {
+          "name": "Safe Replay Execute to replay.* Topics (ADMIN)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"start_time\": \"2026-12-01T00:00:00Z\",\n  \"end_time\": \"2026-12-01T23:59:59Z\",\n  \"source_filter\": \"prometheus\",\n  \"dry_run\": false\n}"
+            },
+            "url": {
+              "raw": "{{gatewayUrl}}/api/v1/replay",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["api", "v1", "replay"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

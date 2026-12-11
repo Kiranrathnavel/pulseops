@@ -28,13 +28,28 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
       - name: Validate Docker Compose configuration
         run: docker compose --profile app --profile observability config --quiet
 
-      - name: Validate shell script and dashboard JSON syntax
+      - name: Validate Kubernetes Kustomize and Helm charts
+        run: |
+          kubectl kustomize k8s/ > /dev/null
+          kubectl kustomize k8s/keda/ > /dev/null
+          helm lint helm/pulseops -f helm/pulseops/values-dev.yaml
+          helm template pulseops helm/pulseops -f helm/pulseops/values-dev.yaml > /dev/null
+          helm template pulseops helm/pulseops --set keda.enabled=true > /dev/null
+
+      - name: Validate shell script, dashboard JSON, and Postman collection
         run: |
           bash -n infra/kafka/create-topics.sh
           python3 -m json.tool monitoring/dashboards/pulseops-overview.json > /dev/null
+          python3 -m json.tool docs/postman/pulseops.postman_collection.json > /dev/null
 
   build-and-test:
     name: Build & Test (Java 21)

@@ -1,0 +1,112 @@
+name: PulseOps Deploy to Kubernetes
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target deployment environment
+        type: choice
+        required: true
+        default: staging
+        options:
+          - staging
+          - production
+      image_tag:
+        description: Container image tag to deploy
+        type: string
+        required: true
+        default: 0.1.0-SNAPSHOT
+      namespace:
+        description: Target Kubernetes namespace
+        type: string
+        required: true
+        default: pulseops
+      dry_run:
+        description: Validate rendered manifests only without modifying a cluster
+        type: boolean
+        required: true
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Validate deployment inputs and render manifests
+        env:
+          DEPLOY_TAG: ${{ inputs.image_tag }}
+          DEPLOY_NAMESPACE: ${{ inputs.namespace }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if ! printf '%s' "$DEPLOY_TAG" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+            echo "Invalid image_tag format" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$DEPLOY_NAMESPACE" | grep -Eq '^[a-z0-9-]+$'; then
+            echo "Invalid namespace format" >&2
+            exit 1
+          fi
+          OWNER_LOWER=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          helm template pulseops ./helm/pulseops \
+            -n "$DEPLOY_NAMESPACE" \
+            --set "global.imageRegistry=ghcr.io/${OWNER_LOWER}" \
+            --set "global.imageTag=${DEPLOY_TAG}" > /dev/null
+          kubectl kustomize k8s/ > /dev/null
+          kubectl kustomize k8s/keda/ > /dev/null
+
+      - name: Apply Helm rollout or perform dry-run summary
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+          DEPLOY_TAG: ${{ inputs.image_tag }}
+          DEPLOY_NAMESPACE: ${{ inputs.namespace }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ] || [ -z "$KUBECONFIG_B64" ]; then
+            echo "Dry-run mode active or KUBECONFIG_B64 secret not configured; skipping live cluster rollout."
+            exit 0
+          fi
+
+          KUBECONFIG_FILE="${RUNNER_TEMP}/kubeconfig"
+          trap 'rm -f "$KUBECONFIG_FILE"' EXIT
+          printf '%s' "$KUBECONFIG_B64" | base64 --decode > "$KUBECONFIG_FILE"
+          chmod 600 "$KUBECONFIG_FILE"
+          export KUBECONFIG="$KUBECONFIG_FILE"
+
+          if ! kubectl -n "$DEPLOY_NAMESPACE" get secret pulseops-secrets >/dev/null 2>&1; then
+            echo "Required secret pulseops-secrets missing in namespace $DEPLOY_NAMESPACE" >&2
+            exit 1
+          fi
+
+          OWNER_LOWER=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          helm upgrade --install pulseops ./helm/pulseops \
+            -n "$DEPLOY_NAMESPACE" \
+            --set "global.imageRegistry=ghcr.io/${OWNER_LOWER}" \
+            --set "global.imageTag=${DEPLOY_TAG}" \
+            --wait --timeout 5m
+
+          for svc in api-gateway alert-ingestion-service rule-engine-service incident-lifecycle-service escalation-service notification-dispatch-service audit-service ops-console; do
+            kubectl -n "$DEPLOY_NAMESPACE" rollout status "deployment/${svc}" --timeout=180s
+          done
