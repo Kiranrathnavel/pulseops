@@ -32,20 +32,23 @@ public class GatewayIdentityPropagationFilter implements GlobalFilter, Ordered {
                 .map(SecurityContext::getAuthentication)
                 .filter(Authentication::isAuthenticated)
                 .map(auth -> {
-                    String userId = auth.getName();
+                    String rawName = auth.getName();
+                    String userId = (rawName == null || rawName.isBlank()) ? "anonymous" : rawName.trim();
                     String roles = auth.getAuthorities().stream()
                             .map(GrantedAuthority::getAuthority)
                             .map(a -> a.startsWith(GatewaySecurityHeaders.ROLE_PREFIX)
                                     ? a.substring(GatewaySecurityHeaders.ROLE_PREFIX.length())
                                     : a)
+                            .filter(r -> !r.isBlank())
                             .collect(Collectors.joining(","));
+                    String effectiveRoles = roles.isBlank() ? "_NONE_" : roles;
 
                     ServerHttpRequest mutated = exchange.getRequest().mutate()
                             .headers(headers -> {
                                 headers.remove(GatewaySecurityHeaders.HEADER_USER_ID);
                                 headers.remove(GatewaySecurityHeaders.HEADER_ROLES);
                                 headers.set(GatewaySecurityHeaders.HEADER_USER_ID, userId);
-                                headers.set(GatewaySecurityHeaders.HEADER_ROLES, roles);
+                                headers.set(GatewaySecurityHeaders.HEADER_ROLES, effectiveRoles);
                             })
                             .build();
                     return exchange.mutate().request(mutated).build();

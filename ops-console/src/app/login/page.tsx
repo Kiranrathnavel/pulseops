@@ -21,8 +21,8 @@ const DEV_PRESETS: Array<{ label: string; email: string; password: string; role:
 export default function LoginPage() {
   const router = useRouter();
   const { refreshSession, runtimeConfig } = useSession();
-  const [username, setUsername] = useState("admin@pulseops.io");
-  const [password, setPassword] = useState("admin123");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

@@ -14,6 +14,8 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -84,10 +86,23 @@ public class AlertEntity {
         entity.alertName = alertName;
         entity.severity = severity;
         entity.alertFingerprint = alertFingerprint;
-        entity.labels = labels == null ? Map.of() : Map.copyOf(labels);
+        entity.labels = safeImmutableMap(labels);
         entity.payload = payload;
         entity.rawEnvelope = rawEnvelope;
         entity.incidentId = incidentId;
         return entity;
+    }
+
+    private static Map<String, String> safeImmutableMap(Map<String, String> source) {
+        if (source == null || source.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> copy = new LinkedHashMap<>();
+        source.forEach((key, value) -> {
+            if (key != null && value != null) {
+                copy.put(key, value);
+            }
+        });
+        return Collections.unmodifiableMap(copy);
     }
 }

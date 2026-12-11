@@ -1,9 +1,16 @@
 server:
   port: ${SERVER_PORT:8085}
+  shutdown: graceful
 
 spring:
   application:
     name: notification-dispatch-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  task:
+    scheduling:
+      pool:
+        size: 3
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/notification_db}
     username: ${SPRING_DATASOURCE_USERNAME:pulseops}
@@ -58,6 +65,7 @@ pulseops:
 
 eureka:
   client:
+    enabled: ${EUREKA_ENABLED:true}
     registry-fetch-interval-seconds: 5
     service-url:
       defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
@@ -69,6 +77,8 @@ management:
   health:
     circuitbreakers:
       enabled: true
+    mail:
+      enabled: ${MAIL_HEALTH_ENABLED:false}
   endpoints:
     access:
       default: none
@@ -81,6 +91,9 @@ management:
       show-details: when_authorized
       probes:
         enabled: true
+      group:
+        readiness:
+          include: readinessState,db
     info:
       access: read-only
     prometheus:
@@ -127,6 +140,8 @@ resilience4j:
         permitted-number-of-calls-in-half-open-state: 2
         automatic-transition-from-open-to-half-open-enabled: true
         register-health-indicator: true
+        ignore-exceptions:
+          - io.github.resilience4j.bulkhead.BulkheadFullException
     instances:
       emailDispatch:
         base-config: default

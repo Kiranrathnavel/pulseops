@@ -270,20 +270,24 @@ export interface ApiErrorBody {
 
 export function normalizePage<T>(raw: Record<string, unknown>): PageResponse<T> {
   const content = Array.isArray(raw.content) ? (raw.content as T[]) : [];
+  const meta =
+    raw.page && typeof raw.page === "object"
+      ? (raw.page as Record<string, unknown>)
+      : raw;
   const totalElements =
-    typeof raw.total_elements === "number"
-      ? raw.total_elements
-      : typeof raw.totalElements === "number"
-        ? raw.totalElements
+    typeof meta.total_elements === "number"
+      ? meta.total_elements
+      : typeof meta.totalElements === "number"
+        ? meta.totalElements
         : content.length;
   const totalPages =
-    typeof raw.total_pages === "number"
-      ? raw.total_pages
-      : typeof raw.totalPages === "number"
-        ? raw.totalPages
+    typeof meta.total_pages === "number"
+      ? meta.total_pages
+      : typeof meta.totalPages === "number"
+        ? meta.totalPages
         : 1;
-  const number = typeof raw.number === "number" ? raw.number : 0;
-  const size = typeof raw.size === "number" ? raw.size : content.length || 20;
+  const number = typeof meta.number === "number" ? meta.number : 0;
+  const size = typeof meta.size === "number" ? meta.size : content.length || 20;
 
   return {
     content,

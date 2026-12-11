@@ -22,9 +22,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -32,6 +34,11 @@ import java.util.UUID;
 public class DirectoryService {
 
     private static final int DEFAULT_WAIT_SECONDS = 300;
+    private static final Set<String> BLOCKED_METADATA_HOSTS = Set.of(
+            "169.254.169.254",
+            "metadata.google.internal",
+            "metadata.goog"
+    );
 
     private final OncallUserRepository userRepository;
     private final TeamRepository teamRepository;
@@ -50,7 +57,7 @@ public class DirectoryService {
                 username,
                 request.email().trim(),
                 request.displayName().trim(),
-                normalizeOptional(request.slackWebhookUrl()),
+                validateWebhookUrl(request.slackWebhookUrl()),
                 now
         ));
         return toUserResponse(saved);
@@ -175,6 +182,23 @@ public class DirectoryService {
         if (tier3UserId != null && !userRepository.existsById(tier3UserId)) {
             throw new ResourceNotFoundException("User", tier3UserId);
         }
+    }
+
+    private String validateWebhookUrl(String raw) {
+        String normalized = normalizeOptional(raw);
+        if (normalized == null) {
+            return null;
+        }
+        URI uri = URI.create(normalized);
+        String scheme = uri.getScheme();
+        if (scheme == null || (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))) {
+            throw new IllegalArgumentException("slack_webhook_url must use http or https scheme");
+        }
+        String host = uri.getHost();
+        if (host == null || BLOCKED_METADATA_HOSTS.contains(host.toLowerCase())) {
+            throw new IllegalArgumentException("Invalid or blocked slack_webhook_url host");
+        }
+        return normalized;
     }
 
     private String normalizeOptional(String raw) {

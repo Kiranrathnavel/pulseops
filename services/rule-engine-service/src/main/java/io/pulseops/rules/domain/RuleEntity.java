@@ -15,6 +15,8 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -92,7 +94,7 @@ public class RuleEntity {
         rule.scope = scope;
         rule.sourcePattern = sourcePattern;
         rule.severityPattern = severityPattern;
-        rule.labelConditions = labelConditions == null ? Map.of() : Map.copyOf(labelConditions);
+        rule.labelConditions = safeImmutableMap(labelConditions);
         rule.priorityMapping = priorityMapping;
         rule.dedupWindowSeconds = dedupWindowSeconds;
         rule.escalationPolicyId = escalationPolicyId;
@@ -120,11 +122,24 @@ public class RuleEntity {
         this.scope = scope;
         this.sourcePattern = sourcePattern;
         this.severityPattern = severityPattern;
-        this.labelConditions = labelConditions == null ? Map.of() : Map.copyOf(labelConditions);
+        this.labelConditions = safeImmutableMap(labelConditions);
         this.priorityMapping = priorityMapping;
         this.dedupWindowSeconds = dedupWindowSeconds;
         this.escalationPolicyId = escalationPolicyId;
         this.active = active;
         this.updatedAt = now;
+    }
+
+    private static Map<String, String> safeImmutableMap(Map<String, String> source) {
+        if (source == null || source.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> copy = new LinkedHashMap<>();
+        source.forEach((key, value) -> {
+            if (key != null && value != null) {
+                copy.put(key, value);
+            }
+        });
+        return Collections.unmodifiableMap(copy);
     }
 }

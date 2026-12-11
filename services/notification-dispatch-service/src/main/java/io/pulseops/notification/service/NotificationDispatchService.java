@@ -195,6 +195,7 @@ public class NotificationDispatchService {
                 .waitDurationInOpenState(Duration.ofSeconds(10))
                 .permittedNumberOfCallsInHalfOpenState(2)
                 .automaticTransitionFromOpenToHalfOpenEnabled(true)
+                .ignoreExceptions(BulkheadFullException.class)
                 .build());
     }
 
@@ -281,9 +282,9 @@ public class NotificationDispatchService {
         String resilienceKey = resilienceInstanceName(channel);
         Bulkhead bulkhead = bulkheadRegistry.bulkhead(resilienceKey);
         CircuitBreaker circuitBreaker = circuitBreakerRegistry.circuitBreaker(resilienceKey);
-        Runnable guardedSend = CircuitBreaker.decorateRunnable(
-                circuitBreaker,
-                Bulkhead.decorateRunnable(bulkhead, () -> sender.send(recipient, subject, body))
+        Runnable guardedSend = Bulkhead.decorateRunnable(
+                bulkhead,
+                CircuitBreaker.decorateRunnable(circuitBreaker, () -> sender.send(recipient, subject, body))
         );
 
         AtomicInteger attemptCounter = new AtomicInteger(0);

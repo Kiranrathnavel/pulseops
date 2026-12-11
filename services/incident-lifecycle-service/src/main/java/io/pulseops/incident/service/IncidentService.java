@@ -146,56 +146,69 @@ public class IncidentService {
             return;
         }
 
-        IncidentPriority priority = event.assignedPriority() != null
-                ? event.assignedPriority()
-                : event.severity().toDefaultPriority();
+        try {
+            IncidentPriority priority = event.assignedPriority() != null
+                    ? event.assignedPriority()
+                    : event.severity().toDefaultPriority();
 
-        IncidentEntity incident = IncidentEntity.openFromAlert(
-                event.alertFingerprint(),
-                event.source(),
-                event.alertName(),
-                priority,
-                event.escalationPolicyId(),
-                now
-        );
-        incidentRepository.save(incident);
+            IncidentEntity incident = IncidentEntity.openFromAlert(
+                    event.alertFingerprint(),
+                    event.source(),
+                    event.alertName(),
+                    priority,
+                    event.escalationPolicyId(),
+                    now
+            );
+            incidentRepository.save(incident);
 
-        Counter.builder("pulseops.incidents.created.total")
-                .description("Total unique incidents created by priority")
-                .tag("priority", priority.name())
-                .register(meterRegistry)
-                .increment();
+            Counter.builder("pulseops.incidents.created.total")
+                    .description("Total unique incidents created by priority")
+                    .tag("priority", priority.name())
+                    .register(meterRegistry)
+                    .increment();
 
-        IncidentCreatedEvent createdEvent = new IncidentCreatedEvent(
-                incident.getId(),
-                event.eventId(),
-                incident.getAlertFingerprint(),
-                incident.getTitle(),
-                incident.getSource(),
-                incident.getAlertName(),
-                incident.getPriority(),
-                incident.getStatus(),
-                incident.getEscalationPolicyId(),
-                event.occurredAt(),
-                now
-        );
-        outboxEventWriter.enqueue(
-                "Incident",
-                incident.getId().toString(),
-                IncidentCreatedEvent.EVENT_TYPE,
-                KafkaTopics.INCIDENT_CREATED,
-                incident.getId().toString(),
-                EventEnvelope.of(
-                        UUID.randomUUID().toString(),
-                        IncidentCreatedEvent.EVENT_TYPE,
-                        now,
-                        now,
-                        traceId != null ? traceId : UUID.randomUUID().toString(),
-                        createdEvent
-                )
-        );
+            IncidentCreatedEvent createdEvent = new IncidentCreatedEvent(
+                    incident.getId(),
+                    event.eventId(),
+                    incident.getAlertFingerprint(),
+                    incident.getTitle(),
+                    incident.getSource(),
+                    incident.getAlertName(),
+                    incident.getPriority(),
+                    incident.getStatus(),
+                    incident.getEscalationPolicyId(),
+                    event.occurredAt(),
+                    now
+            );
+            outboxEventWriter.enqueue(
+                    "Incident",
+                    incident.getId().toString(),
+                    IncidentCreatedEvent.EVENT_TYPE,
+                    KafkaTopics.INCIDENT_CREATED,
+                    incident.getId().toString(),
+                    EventEnvelope.of(
+                            UUID.randomUUID().toString(),
+                            IncidentCreatedEvent.EVENT_TYPE,
+                            now,
+                            now,
+                            traceId != null ? traceId : UUID.randomUUID().toString(),
+                            createdEvent
+                    )
+            );
 
-        processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ALERT_EVALUATED, now));
+            processedEventRepository.save(ProcessedEventEntity.record(envelopeEventId, KafkaTopics.ALERT_EVALUATED, now));
+        } catch (RuntimeException ex) {
+            deleteDedupKeyQuietly(dedupKey);
+            throw ex;
+        }
+    }
+
+    private void deleteDedupKeyQuietly(String dedupKey) {
+        try {
+            stringRedisTemplate.delete(dedupKey);
+        } catch (RuntimeException redisEx) {
+            log.warn("Failed compensating delete of Redis dedup_key={}", dedupKey, redisEx);
+        }
     }
 
     @Transactional
@@ -235,12 +248,23 @@ public class IncidentService {
     public int autoCloseResolvedIncidents(Duration closeAfter) {
         Instant now = Instant.now(clock);
         Instant cutoff = now.minus(closeAfter);
-        List<IncidentEntity> resolvedDue = incidentRepository.findByStatusAndResolvedAtBefore(IncidentStatus.RESOLVED, cutoff);
+        List<IncidentEntity> resolvedDue = incidentRepository
+                .findByStatusAndResolvedAtBefore(IncidentStatus.RESOLVED, cutoff)
+                .stream()
+                .limit(100)
+                .toList();
         for (IncidentEntity incident : resolvedDue) {
             IncidentStatus previousStatus = incident.getStatus();
             incident.transitionTo(IncidentStatus.CLOSED, "system", now);
             incidentRepository.save(incident);
-            enqueueStateChanged(incident, previousStatus, "system", "Auto-closed after resolution window", now, UUID.randomUUID().toString());
+            enqueueStateChanged(
+                    incident,
+                    previousStatus,
+                    "system",
+                    "Auto-closed after resolution window",
+                    now,
+                    outboxEventWriter.currentTraceIdOrFallback(UUID.randomUUID().toString())
+            );
         }
         return resolvedDue.size();
     }
@@ -297,7 +321,7 @@ public class IncidentService {
                     actorName,
                     hasNote ? request.note().trim() : "Status updated via API",
                     now,
-                    UUID.randomUUID().toString()
+                    outboxEventWriter.currentTraceIdOrFallback(UUID.randomUUID().toString())
             );
         }
 

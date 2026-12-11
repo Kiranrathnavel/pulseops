@@ -31,18 +31,16 @@ public class GatewayHeaderAuthenticationFilter extends OncePerRequestFilter {
                 && SecurityContextHolder.getContext().getAuthentication() == null) {
             List<SimpleGrantedAuthority> authorities = Arrays.stream(rolesHeader.split(","))
                     .map(String::trim)
-                    .filter(r -> !r.isEmpty())
+                    .filter(r -> !r.isEmpty() && !"_NONE_".equals(r))
                     .map(r -> r.startsWith(GatewaySecurityHeaders.ROLE_PREFIX)
                             ? r
                             : GatewaySecurityHeaders.ROLE_PREFIX + r)
                     .map(SimpleGrantedAuthority::new)
                     .toList();
 
-            if (!authorities.isEmpty()) {
-                UsernamePasswordAuthenticationToken auth =
-                        new UsernamePasswordAuthenticationToken(userId.trim(), null, authorities);
-                SecurityContextHolder.getContext().setAuthentication(auth);
-            }
+            UsernamePasswordAuthenticationToken auth =
+                    new UsernamePasswordAuthenticationToken(userId.trim(), null, authorities);
+            SecurityContextHolder.getContext().setAuthentication(auth);
         }
 
         filterChain.doFilter(request, response);

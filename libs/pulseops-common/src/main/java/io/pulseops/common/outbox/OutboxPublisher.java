@@ -1,5 +1,6 @@
 package io.pulseops.common.outbox;
 
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.core.functions.CheckedRunnable;
 import io.github.resilience4j.retry.Retry;
@@ -34,7 +35,7 @@ public class OutboxPublisher {
             SELECT id, topic, message_key, payload, retry_count, traceparent
             FROM outbox_events
             WHERE status = 'PENDING'
-            ORDER BY created_at ASC
+            ORDER BY retry_count ASC, created_at ASC
             FOR UPDATE SKIP LOCKED
             LIMIT ?
             """;
@@ -141,9 +142,15 @@ public class OutboxPublisher {
                     Thread.currentThread().interrupt();
                     recordRetryFailure(row, ex, now);
                     break;
-                } catch (Exception ex) {
+                } catch (CallNotPermittedException ex) {
                     recordRetryFailure(row, ex, now);
                     break;
+                } catch (Exception ex) {
+                    recordRetryFailure(row, ex, now);
+                    if (outboxCircuitBreaker != null
+                            && outboxCircuitBreaker.getState() == CircuitBreaker.State.OPEN) {
+                        break;
+                    }
                 }
             }
         });
@@ -158,7 +165,6 @@ public class OutboxPublisher {
         }
 
         ProducerRecord<String, String> record = new ProducerRecord<>(row.topic(), row.messageKey(), row.payload());
-        record.headers().add(new RecordHeader("traceparent", traceparent.getBytes(StandardCharsets.UTF_8)));
 
         if (tracer != null && propagator != null) {
             Map<String, String> carrier = Map.of("traceparent", traceparent);
@@ -178,6 +184,7 @@ public class OutboxPublisher {
             return;
         }
 
+        record.headers().add(new RecordHeader("traceparent", traceparent.getBytes(StandardCharsets.UTF_8)));
         executeWithResilience(() -> kafkaTemplate.send(record).get(sendTimeoutMs, TimeUnit.MILLISECONDS));
     }
 

@@ -52,6 +52,20 @@ describe("PulseOps Console core auth, store, and UI", () => {
     });
     expect(camel.total_elements).toBe(9);
     expect(camel.total_pages).toBe(2);
+
+    const viaDto = normalizePage<{ id: string }>({
+      content: [{ id: "3" }],
+      page: {
+        total_elements: 42,
+        total_pages: 3,
+        number: 1,
+        size: 20,
+      },
+    });
+    expect(viaDto.total_elements).toBe(42);
+    expect(viaDto.total_pages).toBe(3);
+    expect(viaDto.number).toBe(1);
+    expect(viaDto.size).toBe(20);
   });
 
   it("enforces incident state machine, cancels pending jobs, and appends audit timeline on ack", () => {

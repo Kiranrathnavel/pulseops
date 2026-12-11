@@ -17,10 +17,13 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
+
+import java.net.URI;
 
 import java.util.Arrays;
 import java.util.List;
@@ -48,10 +51,21 @@ public class ApiKeyWebFilter implements WebFilter {
             String verifyUrl,
             @Nullable ReactiveCircuitBreakerFactory<?, ?> circuitBreakerFactory,
             @Nullable ObjectMapper objectMapper) {
-        this.webClient = loadBalancedWebClientBuilder.build();
+        boolean usesExplicitPort = hasExplicitPort(verifyUrl);
+        this.webClient = usesExplicitPort
+                ? WebClient.builder().build()
+                : loadBalancedWebClientBuilder.build();
         this.verifyUrl = verifyUrl;
         this.circuitBreaker = circuitBreakerFactory != null ? circuitBreakerFactory.create("apiKeyVerifyCb") : null;
         this.objectMapper = objectMapper;
+    }
+
+    private static boolean hasExplicitPort(String url) {
+        try {
+            return URI.create(url).getPort() > 0;
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
     }
 
     @Override
@@ -68,6 +82,10 @@ public class ApiKeyWebFilter implements WebFilter {
                 .bodyValue(Map.of("api_key", apiKey.trim()))
                 .retrieve()
                 .bodyToMono(ApiKeyVerifyResult.class)
+                .onErrorResume(
+                        ex -> ex instanceof WebClientResponseException wce && wce.getStatusCode().is4xxClientError(),
+                        ex -> Mono.just(ApiKeyVerifyResult.invalid())
+                )
                 .defaultIfEmpty(ApiKeyVerifyResult.invalid());
 
         Mono<ApiKeyVerifyResult> protectedCall = circuitBreaker != null

@@ -57,9 +57,7 @@ public class IncidentController {
             @PathVariable UUID id,
             @Valid @RequestBody UpdateIncidentRequest request,
             Authentication authentication) {
-        String effectiveActor = (request.actor() == null || request.actor().isBlank())
-                ? authentication.getName()
-                : request.actor();
+        String effectiveActor = authentication.getName();
         UpdateIncidentRequest normalized = new UpdateIncidentRequest(request.status(), request.note(), effectiveActor);
         return incidentService.updateIncident(id, normalized);
     }
@@ -70,9 +68,7 @@ public class IncidentController {
             @PathVariable UUID id,
             @Valid @RequestBody AddAnnotationRequest request,
             Authentication authentication) {
-        String effectiveActor = (request.actor() == null || request.actor().isBlank())
-                ? authentication.getName()
-                : request.actor();
+        String effectiveActor = authentication.getName();
         AnnotationResponse created = incidentService.addAnnotation(
                 id,
                 new AddAnnotationRequest(request.note(), effectiveActor)

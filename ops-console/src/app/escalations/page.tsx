@@ -72,18 +72,22 @@ export default function EscalationsPage() {
       setJobs(jobRes.status === "fulfilled" ? jobRes.value : []);
       if (teamRes.status === "fulfilled") {
         setTeams(teamRes.value);
-        if (!memberTeamId && teamRes.value[0]) setMemberTeamId(teamRes.value[0].id);
+        if (teamRes.value[0]) {
+          setMemberTeamId((prev) => prev || teamRes.value[0].id);
+        }
       }
       if (userRes.status === "fulfilled") {
         setUsers(userRes.value);
-        if (!memberUserId && userRes.value[0]) setMemberUserId(userRes.value[0].id);
+        if (userRes.value[0]) {
+          setMemberUserId((prev) => prev || userRes.value[0].id);
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load escalation configuration.");
     } finally {
       setLoading(false);
     }
-  }, [memberTeamId, memberUserId]);
+  }, []);
 
   useEffect(() => {
     void loadAll();

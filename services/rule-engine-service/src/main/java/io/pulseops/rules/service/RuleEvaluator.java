@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -17,6 +18,10 @@ import java.util.regex.Pattern;
  */
 @Component
 public class RuleEvaluator {
+
+    private static final int MAX_REGEX_LENGTH = 256;
+    private static final int MAX_PATTERN_CACHE_SIZE = 512;
+    private final ConcurrentHashMap<String, Pattern> patternCache = new ConcurrentHashMap<>();
 
     public Optional<RuleResponse> evaluate(AlertReceivedEvent alert, List<RuleResponse> rules) {
         if (alert == null || rules == null || rules.isEmpty()) {
@@ -79,13 +84,21 @@ public class RuleEvaluator {
         String trimmed = expectedPattern.trim();
         if (trimmed.startsWith("re:")) {
             String regex = trimmed.substring(3);
-            return Pattern.compile(regex, Pattern.CASE_INSENSITIVE).matcher(actualValue).matches();
+            return regex.length() <= MAX_REGEX_LENGTH
+                    && compileCached(regex).matcher(actualValue).matches();
         }
         if (trimmed.contains("*") || trimmed.contains("?")) {
             String regex = globToRegex(trimmed);
-            return Pattern.compile(regex, Pattern.CASE_INSENSITIVE).matcher(actualValue).matches();
+            return compileCached(regex).matcher(actualValue).matches();
         }
         return trimmed.toLowerCase(Locale.ROOT).equals(actualValue.trim().toLowerCase(Locale.ROOT));
+    }
+
+    private Pattern compileCached(String regex) {
+        if (patternCache.size() >= MAX_PATTERN_CACHE_SIZE && !patternCache.containsKey(regex)) {
+            patternCache.clear();
+        }
+        return patternCache.computeIfAbsent(regex, key -> Pattern.compile(key, Pattern.CASE_INSENSITIVE));
     }
 
     private String globToRegex(String glob) {

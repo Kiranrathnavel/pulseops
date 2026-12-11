@@ -18,8 +18,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -42,6 +43,8 @@ public class AlertEvaluationService {
     private final RuleEvaluator ruleEvaluator;
     private final ProcessedEventRepository processedEventRepository;
     private final OutboxEventWriter outboxEventWriter;
+    @Nullable
+    private final TransactionTemplate transactionTemplate;
     private final TimeLimiter evaluationTimeLimiter;
     private final ExecutorService evaluationExecutor;
     private final Counter unmatchedCounter;
@@ -54,6 +57,7 @@ public class AlertEvaluationService {
             RuleEvaluator ruleEvaluator,
             ProcessedEventRepository processedEventRepository,
             OutboxEventWriter outboxEventWriter,
+            ObjectProvider<TransactionTemplate> transactionTemplateProvider,
             ObjectProvider<MeterRegistry> meterRegistryProvider,
             ObjectProvider<TimeLimiterRegistry> timeLimiterRegistryProvider) {
         this(
@@ -61,6 +65,7 @@ public class AlertEvaluationService {
                 ruleEvaluator,
                 processedEventRepository,
                 outboxEventWriter,
+                transactionTemplateProvider.getIfAvailable(),
                 meterRegistryProvider.getIfAvailable(),
                 resolveTimeLimiter(timeLimiterRegistryProvider.getIfAvailable())
         );
@@ -73,10 +78,22 @@ public class AlertEvaluationService {
             OutboxEventWriter outboxEventWriter,
             MeterRegistry registry,
             TimeLimiter evaluationTimeLimiter) {
+        this(ruleService, ruleEvaluator, processedEventRepository, outboxEventWriter, null, registry, evaluationTimeLimiter);
+    }
+
+    AlertEvaluationService(
+            RuleService ruleService,
+            RuleEvaluator ruleEvaluator,
+            ProcessedEventRepository processedEventRepository,
+            OutboxEventWriter outboxEventWriter,
+            @Nullable TransactionTemplate transactionTemplate,
+            MeterRegistry registry,
+            TimeLimiter evaluationTimeLimiter) {
         this.ruleService = ruleService;
         this.ruleEvaluator = ruleEvaluator;
         this.processedEventRepository = processedEventRepository;
         this.outboxEventWriter = outboxEventWriter;
+        this.transactionTemplate = transactionTemplate;
         this.evaluationTimeLimiter = evaluationTimeLimiter;
         AtomicInteger threadId = new AtomicInteger(1);
         this.evaluationExecutor = Executors.newFixedThreadPool(4, runnable -> {
@@ -107,7 +124,6 @@ public class AlertEvaluationService {
         evaluationExecutor.shutdownNow();
     }
 
-    @Transactional
     public void evaluateAndPublish(String envelopeEventId, String traceId, AlertReceivedEvent alert) {
         if (processedEventRepository.existsById(envelopeEventId)) {
             log.info("Skipping already processed {} event_id={}", KafkaTopics.ALERT_RAW, envelopeEventId);
@@ -116,6 +132,24 @@ public class AlertEvaluationService {
 
         Instant now = Instant.now(clock);
         Optional<RuleResponse> match = evaluateWithTimeLimit(alert);
+
+        Runnable persistResult = () -> persistEvaluationOutcome(envelopeEventId, traceId, alert, match, now);
+        if (transactionTemplate != null) {
+            transactionTemplate.executeWithoutResult(status -> persistResult.run());
+        } else {
+            persistResult.run();
+        }
+    }
+
+    private void persistEvaluationOutcome(
+            String envelopeEventId,
+            String traceId,
+            AlertReceivedEvent alert,
+            Optional<RuleResponse> match,
+            Instant now) {
+        if (processedEventRepository.existsById(envelopeEventId)) {
+            return;
+        }
 
         if (match.isEmpty()) {
             log.info("No matching rule for alert event_id={} source={} alert_name={}; discarding",

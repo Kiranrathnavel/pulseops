@@ -6,8 +6,13 @@ import io.pulseops.common.exception.InvalidStateTransitionException;
 import io.pulseops.common.exception.ResourceNotFoundException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.data.mapping.PropertyReferenceException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -64,6 +69,14 @@ public class GlobalExceptionHandler {
                 "Resource was modified concurrently; please retry", request, Map.of());
     }
 
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiErrorResponse> handleDataIntegrityViolation(
+            DataIntegrityViolationException ex,
+            HttpServletRequest request) {
+        return buildError(HttpStatus.CONFLICT, "RESOURCE_CONFLICT",
+                "Operation conflicts with existing data or active references", request, Map.of());
+    }
+
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ApiErrorResponse> handleAccessDenied(
             AccessDeniedException ex,
@@ -101,6 +114,21 @@ public class GlobalExceptionHandler {
         return buildError(HttpStatus.BAD_REQUEST, "BAD_REQUEST", ex.getMessage(), request, Map.of());
     }
 
+    @RestControllerAdvice
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnClass(name = "org.springframework.data.mapping.PropertyReferenceException")
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    static class SpringDataExceptionAdvice {
+
+        @ExceptionHandler(PropertyReferenceException.class)
+        public ResponseEntity<ApiErrorResponse> handleInvalidSortProperty(
+                PropertyReferenceException ex,
+                HttpServletRequest request) {
+            return GlobalExceptionHandler.buildError(
+                    HttpStatus.BAD_REQUEST, "BAD_REQUEST", ex.getMessage(), request, Map.of());
+        }
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiErrorResponse> handleUnexpected(
             Exception ex,
@@ -110,7 +138,7 @@ public class GlobalExceptionHandler {
                 "An unexpected internal error occurred", request, Map.of());
     }
 
-    private ResponseEntity<ApiErrorResponse> buildError(
+    private static ResponseEntity<ApiErrorResponse> buildError(
             HttpStatus status,
             String code,
             String message,

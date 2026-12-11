@@ -1,9 +1,16 @@
 server:
   port: ${SERVER_PORT:8084}
+  shutdown: graceful
 
 spring:
   application:
     name: escalation-service
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  task:
+    scheduling:
+      pool:
+        size: 3
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/escalation_db}
     username: ${SPRING_DATASOURCE_USERNAME:pulseops}
@@ -44,6 +51,7 @@ pulseops:
 
 eureka:
   client:
+    enabled: ${EUREKA_ENABLED:true}
     registry-fetch-interval-seconds: 5
     service-url:
       defaultZone: ${EUREKA_URI:http://localhost:8761/eureka/}
@@ -64,6 +72,9 @@ management:
       show-details: when_authorized
       probes:
         enabled: true
+      group:
+        readiness:
+          include: readinessState,db
     info:
       access: read-only
     prometheus:

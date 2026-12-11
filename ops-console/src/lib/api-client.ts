@@ -113,7 +113,14 @@ async function request<T>(
   }
 
   const text = await response.text();
-  const parsed = text ? (JSON.parse(text) as unknown) : {};
+  let parsed: unknown = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as unknown;
+    } catch {
+      parsed = { message: text.slice(0, 240) };
+    }
+  }
 
   if (!response.ok) {
     const err = parsed as ApiErrorBody;

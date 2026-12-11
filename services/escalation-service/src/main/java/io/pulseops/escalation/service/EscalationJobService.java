@@ -241,13 +241,14 @@ public class EscalationJobService {
     @Transactional
     public void executeClaimedJob(UUID jobId, String workerId) {
         EscalationJobEntity job = jobRepository.findById(jobId).orElse(null);
+        Instant now = Instant.now(clock);
         if (job == null
                 || job.getStatus() != EscalationJobStatus.IN_PROGRESS
-                || !workerId.equals(job.getLeaseOwner())) {
+                || !workerId.equals(job.getLeaseOwner())
+                || job.getLeaseUntil() == null
+                || !job.getLeaseUntil().isAfter(now)) {
             return;
         }
-
-        Instant now = Instant.now(clock);
         EscalationPolicyEntity policy = policyRepository.findById(job.getPolicyId()).orElse(null);
         if (policy == null || !policy.isActive()) {
             job.cancel(now);
@@ -294,7 +295,7 @@ public class EscalationJobService {
                 .register(meterRegistry)
                 .increment();
 
-        if (currentTier == 2 && policy.getTier3UserId() != null) {
+        if (currentTier == 2 && resolveTargetUserId(policy, 3) != null) {
             job.advanceToTier3(now.plusSeconds(policy.getTier2WaitSeconds()), now);
         } else {
             job.markCompleted(now);

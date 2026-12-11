@@ -13,6 +13,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -103,7 +105,17 @@ public class ApiKeyService {
             entity.revoke(Instant.now(clock));
             apiKeyRepository.save(entity);
         }
-        evictFromCache(entity.getKeyPrefix());
+        String prefix = entity.getKeyPrefix();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    evictFromCache(prefix);
+                }
+            });
+        } else {
+            evictFromCache(prefix);
+        }
     }
 
     @Transactional(readOnly = true)
